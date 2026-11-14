@@ -63,6 +63,16 @@ export const cleanNorm = str =>
 
 export const normalizeCategoryValue = cleanNorm;
 
+export const isRestaurantShop = sellerData => {
+  const type = String(
+    sellerData?.shopType ||
+    sellerData?.businessType ||
+    sellerData?.sellerType ||
+    ''
+  ).trim().toLowerCase();
+  return type === 'restaurant' || type.includes('restaurant');
+};
+
 export const CATEGORY_SYNONYMS = {
   groceries: [
     'grocery', 'groceries', 'maligai', 'staples', 'rice', 'dal', 'toor dal', 'wheat',
@@ -299,7 +309,9 @@ export const parseProductOffer = (item, shop) => {
     item.active === false ||
     item.isActive === false ||
     item.deleted === true ||
-    item.isDeleted === true
+    item.isDeleted === true ||
+    item.isOnlineSaleEnabled === false ||
+    shop?.isOnlineShoppingEnabled === false
   ) {
     return null;
   }
@@ -488,6 +500,14 @@ export default function LiquidGlassHome({ navigation }) {
   const [loadingOffers, setLoadingOffers] = useState(false);
   const [cart, setCart] = useState({});
   const [orders, setOrders] = useState([]);
+
+  // Restaurant Mode States
+  const [isRestaurantMode, setIsRestaurantMode] = useState(false);
+  const [restaurantSellers, setRestaurantSellers] = useState([]);
+  const [selectedRestaurant, setSelectedRestaurant] = useState(null);
+  const [restaurantFoods, setRestaurantFoods] = useState([]);
+  const [loadingFoods, setLoadingFoods] = useState(false);
+  const [selectedFoodCategory, setSelectedFoodCategory] = useState('All');
 
   // Sync userLocation when active address changes in customer profile
   useEffect(() => {
@@ -687,8 +707,15 @@ export default function LiquidGlassHome({ navigation }) {
 
           // Step 1: Pre-filter shops by location/eligibility
           const candidateSellers = [];
+          const candidateRestaurants = [];
           snapshot.forEach(docSnap => {
             const data = docSnap.data() || {};
+
+            // Exclude shops where online shopping is explicitly disabled
+            if (data.isOnlineShoppingEnabled === false) {
+              return;
+            }
+
             const isSellerActive =
               data.active !== false &&
               data.isActive !== false &&
@@ -698,6 +725,8 @@ export default function LiquidGlassHome({ navigation }) {
               data.status !== 'inactive';
 
             if (!isSellerActive) return;
+
+            const isRest = isRestaurantShop(data);
 
             if (isLocal) {
               // Local mode: match seller registered business city
@@ -711,21 +740,53 @@ export default function LiquidGlassHome({ navigation }) {
                 : true;
 
               if (isMatched) {
-                candidateSellers.push({
+                let distanceKm = null;
+                let distanceText = null;
+                const sellerCoords = getSellerCoordinates(data);
+                if (customerLat && customerLon && sellerCoords) {
+                  const d = calculateDistance(
+                    customerLat,
+                    customerLon,
+                    sellerCoords.latitude,
+                    sellerCoords.longitude,
+                  );
+                  if (typeof d === 'number' && !isNaN(d)) {
+                    distanceKm = Number(d.toFixed(1));
+                    distanceText = `${distanceKm} km`;
+                  }
+                }
+
+                const sellerPayload = {
                   id: docSnap.id,
                   ...data,
                   sellerCity: sellerCity || customerCity,
+                  distanceKm,
+                  distanceText,
                   marketType: 'local',
-                });
+                  isRestaurant: isRest,
+                };
+
+                if (isRest) {
+                  candidateRestaurants.push(sellerPayload);
+                } else {
+                  candidateSellers.push(sellerPayload);
+                }
               }
             } else {
               // Global mode: worldwide eligibility check
               if (isGlobalEligibleSeller(data)) {
-                candidateSellers.push({
+                const sellerPayload = {
                   id: docSnap.id,
                   ...data,
                   marketType: 'global',
-                });
+                  isRestaurant: isRest,
+                };
+
+                if (isRest) {
+                  candidateRestaurants.push(sellerPayload);
+                } else {
+                  candidateSellers.push(sellerPayload);
+                }
               }
             }
           });
@@ -748,6 +809,10 @@ export default function LiquidGlassHome({ navigation }) {
 
               invSnap.forEach(docSnap => {
                 const data = docSnap.data() || {};
+
+                // Filter out products where online sale is explicitly disabled
+                if (data.isOnlineSaleEnabled === false) return;
+
                 const isItemActive =
                   data.active !== false &&
                   data.isActive !== false &&
@@ -854,6 +919,7 @@ export default function LiquidGlassHome({ navigation }) {
                   quantity: qty,
                   marketType: isLocal ? 'local' : 'global',
                   marketMode: isLocal ? 'local' : 'global',
+                  isOnlineSaleEnabled: data.isOnlineSaleEnabled !== false,
                   inventoryCollection: isLocal ? 'inventory' : 'global_inventory',
                   storePrices: [
                     {
@@ -905,6 +971,24 @@ export default function LiquidGlassHome({ navigation }) {
           // Sort discount offers by discount percentage descending
           allOffers.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
 
+          // Sort restaurants by distance then name
+          candidateRestaurants.sort((a, b) => {
+            if (a.distanceKm !== null && b.distanceKm !== null) {
+              return a.distanceKm - b.distanceKm;
+            }
+            return (a.shopName || a.name || '').localeCompare(b.shopName || b.name || '');
+          });
+
+          setRestaurantSellers(candidateRestaurants);
+          if (candidateRestaurants.length > 0) {
+            setSelectedRestaurant(prev => {
+              if (prev && candidateRestaurants.some(r => r.id === prev.id)) {
+                return candidateRestaurants.find(r => r.id === prev.id);
+              }
+              return candidateRestaurants[0];
+            });
+          }
+
           setSellers(verifiedSellers);
           setProducts(allProducts);
           setOffers(allOffers);
@@ -912,6 +996,7 @@ export default function LiquidGlassHome({ navigation }) {
           console.log('[DISCOVERY] Discovery error:', err);
           if (!cancelled) {
             setSellers([]);
+            setRestaurantSellers([]);
             setProducts([]);
             setOffers([]);
           }
@@ -926,6 +1011,7 @@ export default function LiquidGlassHome({ navigation }) {
         console.log('[DISCOVERY] Sellers listener error:', err);
         if (!cancelled) {
           setSellers([]);
+          setRestaurantSellers([]);
           setProducts([]);
           setOffers([]);
           setLoadingProducts(false);
@@ -939,6 +1025,107 @@ export default function LiquidGlassHome({ navigation }) {
       unsubscribe();
     };
   }, [customerCity, marketMode, db]);
+
+  // Restaurant food menu real-time listener for currently selected restaurant
+  useEffect(() => {
+    let cancelled = false;
+    if (!isRestaurantMode || !selectedRestaurant?.id) {
+      setRestaurantFoods([]);
+      setLoadingFoods(false);
+      return;
+    }
+
+    setLoadingFoods(true);
+    const foodsRef = collection(db, 'users', selectedRestaurant.id, 'restaurant_menu');
+    const unsubscribe = onSnapshot(
+      foodsRef,
+      snapshot => {
+        if (cancelled) return;
+        const foodList = [];
+        snapshot.forEach(docSnap => {
+          const data = docSnap.data() || {};
+          if (data.isOnlineSaleEnabled === false) return;
+          if (data.deleted === true || data.isDeleted === true) return;
+
+          const effectivePrice = Number(data.price ?? data.salesPrice ?? 0);
+          const name = String(data.name || data.itemName || '').trim();
+          if (!name || effectivePrice <= 0) return;
+
+          foodList.push({
+            id: docSnap.id,
+            name,
+            itemName: name,
+            price: effectivePrice,
+            salesPrice: effectivePrice,
+            originalPrice: Number(data.originalPrice || data.mrp || effectivePrice),
+            description: String(data.description || data.servingNotes || '').trim(),
+            category: String(data.category || 'Main Course').trim(),
+            dietType: String(data.dietType || 'veg').toLowerCase(),
+            isAvailable: data.isAvailable !== false,
+            image: data.imageUrl || data.image || null,
+            imageUrl: data.imageUrl || data.image || null,
+            hasVariants: Boolean(data.hasVariants && Array.isArray(data.variants) && data.variants.length > 0),
+            variants: data.variants || [],
+            shopId: selectedRestaurant.id,
+            shopName: selectedRestaurant.shopName || selectedRestaurant.name || 'Restaurant',
+            isRestaurant: true,
+          });
+        });
+
+        // Sort food items by availability then category then name
+        foodList.sort((a, b) => {
+          if (a.isAvailable !== b.isAvailable) {
+            return a.isAvailable ? -1 : 1;
+          }
+          const catComp = (a.category || '').localeCompare(b.category || '');
+          if (catComp !== 0) return catComp;
+          return (a.name || '').localeCompare(b.name || '');
+        });
+
+        setRestaurantFoods(foodList);
+        setLoadingFoods(false);
+      },
+      err => {
+        console.log('[RESTAURANT] Menu fetch error:', err?.message);
+        if (!cancelled) {
+          setRestaurantFoods([]);
+          setLoadingFoods(false);
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isRestaurantMode, selectedRestaurant?.id, db]);
+
+  const restaurantFoodCategories = useMemo(() => {
+    const set = new Set(['All']);
+    restaurantFoods.forEach(f => {
+      if (f.category && typeof f.category === 'string') {
+        set.add(f.category.trim());
+      }
+    });
+    return Array.from(set);
+  }, [restaurantFoods]);
+
+  const filteredRestaurantFoods = useMemo(() => {
+    let list = restaurantFoods || [];
+    if (selectedFoodCategory && selectedFoodCategory !== 'All') {
+      list = list.filter(f => f.category === selectedFoodCategory);
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      list = list.filter(
+        f =>
+          (f.name || '').toLowerCase().includes(q) ||
+          (f.description || '').toLowerCase().includes(q) ||
+          (f.category || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [restaurantFoods, selectedFoodCategory, searchQuery]);
 
   // Cart actions
   const syncCartToFirestore = async updatedCart => {
@@ -960,6 +1147,47 @@ export default function LiquidGlassHome({ navigation }) {
 
   const handleAddToCart = product => {
     triggerHaptic('light');
+
+    // Multi-shop / Restaurant conflict guard
+    const cartEntries = Object.values(cart || {});
+    if (cartEntries.length > 0) {
+      const conflictingItem = cartEntries.find(
+        it => it.shopId && it.shopId !== product.shopId
+      );
+      if (conflictingItem && (conflictingItem.isRestaurant || product.isRestaurant)) {
+        const existingShopName = conflictingItem.shopName || 'another store';
+        Alert.alert(
+          isTamil ? 'கூடையை மாற்றவா?' : 'Replace cart items?',
+          isTamil
+            ? `உங்கள் கூடையில் "${existingShopName}"-இலிருந்து பொருட்கள் உள்ளன. புதிய கடையிலிருந்து சேர்க்க கூடையை அழிக்கவா?`
+            : `Your cart contains items from "${existingShopName}". Would you like to clear your cart and add items from "${product.shopName || 'this store'}"?`,
+          [
+            { text: isTamil ? 'ரத்து' : 'Cancel', style: 'cancel' },
+            {
+              text: isTamil ? 'அழித்து சேர்' : 'Clear & Add',
+              style: 'destructive',
+              onPress: async () => {
+                const newCart = {
+                  [product.id]: {
+                    id: product.id,
+                    name: product.name,
+                    price: product.price,
+                    img: product.img,
+                    shopId: product.shopId,
+                    shopName: product.shopName,
+                    qty: 1,
+                  },
+                };
+                setCart(newCart);
+                await syncCartToFirestore(newCart);
+              },
+            },
+          ]
+        );
+        return;
+      }
+    }
+
     const updated = { ...cart };
     if (updated[product.id]) {
       updated[product.id].qty = (updated[product.id].qty || 1) + 1;
@@ -971,6 +1199,74 @@ export default function LiquidGlassHome({ navigation }) {
         img: product.img,
         shopId: product.shopId,
         shopName: product.shopName,
+        qty: 1,
+      };
+    }
+    setCart(updated);
+    syncCartToFirestore(updated);
+  };
+
+  const handleAddFoodToCart = (foodItem, restaurant) => {
+    triggerHaptic('light');
+    if (!restaurant) return;
+
+    // Multi-restaurant conflict guard
+    const cartEntries = Object.values(cart || {});
+    if (cartEntries.length > 0) {
+      const conflictingItem = cartEntries.find(
+        it => it.shopId && it.shopId !== restaurant.id
+      );
+      if (conflictingItem) {
+        const existingShopName = conflictingItem.shopName || 'another store';
+        Alert.alert(
+          isTamil ? 'கூடையை மாற்றவா?' : 'Replace cart items?',
+          isTamil
+            ? `உங்கள் கூடையில் "${existingShopName}"-இலிருந்து பொருட்கள் உள்ளன. புதிய உணவகத்திலிருந்து சேர்க்க கூடையை அழிக்கவா?`
+            : `Your cart contains items from "${existingShopName}". Would you like to clear your cart and add food from "${restaurant.shopName || restaurant.name || 'Restaurant'}"?`,
+          [
+            { text: isTamil ? 'ரத்து' : 'Cancel', style: 'cancel' },
+            {
+              text: isTamil ? 'அழித்து சேர்' : 'Clear & Add',
+              style: 'destructive',
+              onPress: async () => {
+                const newCart = {
+                  [foodItem.id]: {
+                    id: foodItem.id,
+                    name: foodItem.name || foodItem.itemName,
+                    price: Number(foodItem.price || foodItem.salesPrice || 0),
+                    img: foodItem.imageUrl || foodItem.image || null,
+                    shopId: restaurant.id,
+                    shopName: restaurant.shopName || restaurant.name || 'Restaurant',
+                    isRestaurant: true,
+                    dietType: foodItem.dietType || null,
+                    category: foodItem.category || 'Food',
+                    qty: 1,
+                  },
+                };
+                setCart(newCart);
+                await syncCartToFirestore(newCart);
+              },
+            },
+          ]
+        );
+        return;
+      }
+    }
+
+    const updated = { ...cart };
+    if (updated[foodItem.id]) {
+      updated[foodItem.id].qty = (updated[foodItem.id].qty || 1) + 1;
+    } else {
+      updated[foodItem.id] = {
+        id: foodItem.id,
+        name: foodItem.name || foodItem.itemName,
+        price: Number(foodItem.price || foodItem.salesPrice || 0),
+        img: foodItem.imageUrl || foodItem.image || null,
+        shopId: restaurant.id,
+        shopName: restaurant.shopName || restaurant.name || 'Restaurant',
+        isRestaurant: true,
+        dietType: foodItem.dietType || null,
+        category: foodItem.category || 'Food',
         qty: 1,
       };
     }
@@ -1064,6 +1360,8 @@ export default function LiquidGlassHome({ navigation }) {
       ? userLocation
       : (userLocation?.formattedAddress || userLocation?.fullAddress || [userLocation?.street, userLocation?.area, userLocation?.city, userLocation?.state, userLocation?.pincode].filter(Boolean).join(', ') || 'Current Delivery Address');
 
+    const hasRestaurantItems = cartArray.some(it => it.isRestaurant);
+
     const customerOrderData = {
       orderId,
       id: orderId,
@@ -1087,6 +1385,8 @@ export default function LiquidGlassHome({ navigation }) {
       marketType: marketMode === 'global' ? 'global' : 'local',
       marketMode,
       isGlobalMode: marketMode === 'global',
+      isRestaurant: hasRestaurantItems,
+      orderType: hasRestaurantItems ? 'restaurant' : 'retail',
     };
 
     // 1. Primary write: Save to customers/{uid}/orders/{orderId}
@@ -1112,6 +1412,7 @@ export default function LiquidGlassHome({ navigation }) {
       const sellerId = currentShop.shopId;
       const isGlobal = currentShop.marketType === 'global';
       const orderCollection = isGlobal ? 'global_orders' : 'local_orders';
+      const isRestGroup = currentShop.items?.some(it => it.isRestaurant) || false;
 
       try {
         const sellerOrderRef = doc(db, 'users', sellerId, orderCollection, orderId);
@@ -1129,6 +1430,9 @@ export default function LiquidGlassHome({ navigation }) {
           createdAt: timestamp,
           total: currentShop.shopTotal,
           items: currentShop.items,
+          isRestaurant: isRestGroup,
+          orderType: isRestGroup ? 'restaurant' : 'retail',
+          shopType: isRestGroup ? 'Restaurant' : 'Store',
         });
       } catch (sellerErr) {
         console.log(`Seller notification for ${sellerId} note:`, sellerErr?.message);
@@ -1358,36 +1662,374 @@ export default function LiquidGlassHome({ navigation }) {
             order: typeof target === 'object' && target !== null ? target : undefined,
           });
         }}
+        isRestaurantMode={isRestaurantMode}
+        onToggleRestaurantMode={setIsRestaurantMode}
       />
 
       {/* MAIN BODY: LEFT SIDEBAR RAIL + RIGHT CONTENT AREA */}
       <View style={styles.mainContainer}>
         {/* LEFT VERTICAL SIDEBAR: "ALL" + CATEGORIES + UPSTAGE POS NEARBY STORES */}
         <StoreSidebarRail
-          shops={sellers}
-          selectedShop={selectedShop}
-          onSelectShop={setSelectedShop}
+          shops={isRestaurantMode ? restaurantSellers : sellers}
+          selectedShop={isRestaurantMode ? selectedRestaurant : selectedShop}
+          onSelectShop={isRestaurantMode ? setSelectedRestaurant : setSelectedShop}
           language={language}
           marketMode={marketMode}
           isDarkMode={isDarkMode}
+          isRestaurantMode={isRestaurantMode}
         />
 
         {/* RIGHT CONTENT AREA */}
         <View style={[styles.rightContentArea, { backgroundColor: isDarkMode ? '#0D1711' : '#F4F8F5' }]}>
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.catalogScrollContent}
-          >
-            {/* 1. OFFERS SECTION (Horizontal Scrolling Discount Deals) */}
-            <TopShopsCarousel
-              offers={displayedOffers}
-              loadingOffers={loadingOffers}
-              onSelectOffer={handleSelectOffer}
-              cityName={customerCity}
-              language={language}
-              marketMode={marketMode}
-              isDarkMode={isDarkMode}
-            />
+          {isRestaurantMode ? (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.catalogScrollContent}
+            >
+              {/* RESTAURANT HEADER CARD */}
+              {selectedRestaurant ? (
+                <View
+                  style={[
+                    styles.restaurantHeaderBanner,
+                    {
+                      backgroundColor: isDarkMode ? '#132018' : '#FFFFFF',
+                      borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
+                    },
+                  ]}
+                >
+                  <View style={styles.restaurantBannerRow}>
+                    <Image
+                      source={{
+                        uri:
+                          selectedRestaurant.shopImage ||
+                          selectedRestaurant.profileImage ||
+                          selectedRestaurant.image ||
+                          'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=300&q=80',
+                      }}
+                      style={styles.restaurantBannerAvatar}
+                    />
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                      <Text
+                        style={[
+                          styles.restaurantBannerName,
+                          { color: isDarkMode ? '#FFFFFF' : '#0F172A' },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {selectedRestaurant.shopName || selectedRestaurant.name || 'Restaurant'}
+                      </Text>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                        {/* Open/Closed badge */}
+                        <View
+                          style={[
+                            styles.restaurantStatusPill,
+                            {
+                              backgroundColor: selectedRestaurant.isShopOpen !== false
+                                ? (isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7')
+                                : (isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2'),
+                            },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.restaurantStatusDot,
+                              {
+                                backgroundColor: selectedRestaurant.isShopOpen !== false ? '#10B981' : '#EF4444',
+                              },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.restaurantStatusText,
+                              {
+                                color: selectedRestaurant.isShopOpen !== false
+                                  ? (isDarkMode ? '#34D399' : '#15803D')
+                                  : (isDarkMode ? '#F87171' : '#B91C1C'),
+                              },
+                            ]}
+                          >
+                            {selectedRestaurant.isShopOpen !== false
+                              ? (isTamil ? 'திறந்துள்ளது' : 'Open Now')
+                              : (isTamil ? 'மூடப்பட்டுள்ளது' : 'Closed')}
+                          </Text>
+                        </View>
+
+                        {/* Distance / City badge */}
+                        {(selectedRestaurant.distanceText || selectedRestaurant.sellerCity) && (
+                          <Text style={[styles.restaurantMetaText, { color: isDarkMode ? '#94A3B8' : '#64748B' }]}>
+                            📍 {selectedRestaurant.distanceText || selectedRestaurant.sellerCity}
+                          </Text>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* Horizontal Category Filter Chips */}
+                  {restaurantFoodCategories.length > 1 && (
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.foodChipsRow}
+                    >
+                      {restaurantFoodCategories.map(cat => {
+                        const isChipActive = selectedFoodCategory === cat;
+                        return (
+                          <TouchableOpacity
+                            key={cat}
+                            style={[
+                              styles.foodCategoryChip,
+                              {
+                                backgroundColor: isChipActive
+                                  ? theme.neonGreen
+                                  : (isDarkMode ? '#1A2920' : '#E2E8F0'),
+                                borderColor: isChipActive
+                                  ? theme.neonGreen
+                                  : (isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'transparent'),
+                              },
+                            ]}
+                            onPress={() => setSelectedFoodCategory(cat)}
+                            activeOpacity={0.8}
+                          >
+                            <Text
+                              style={[
+                                styles.foodCategoryChipText,
+                                {
+                                  color: isChipActive
+                                    ? '#050906'
+                                    : (isDarkMode ? '#E2E8F0' : '#334155'),
+                                  fontWeight: isChipActive ? '800' : '600',
+                                },
+                              ]}
+                            >
+                              {cat}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  )}
+                </View>
+              ) : null}
+
+              {/* LIST HEADER ROW */}
+              <View style={styles.listHeaderRow}>
+                <Text style={[styles.listHeaderTitle, { color: theme.textWhite }]}>
+                  {selectedRestaurant
+                    ? (isTamil ? 'உணவு பட்டியல்' : 'Food Menu')
+                    : (isTamil ? 'அனைத்து உணவகங்கள்' : 'All Restaurants')}
+                </Text>
+                <Text style={[styles.productCountText, { color: theme.neonGreen }]}>
+                  {filteredRestaurantFoods.length} {isTamil ? 'உணவுகள்' : 'Items'}
+                </Text>
+              </View>
+
+              {/* FOOD ITEMS LIST */}
+              {loadingFoods ? (
+                <View style={styles.loaderCenter}>
+                  <ActivityIndicator size="large" color={theme.neonGreen} />
+                  <Text style={[styles.loadingText, { color: theme.neonGreen }]}>
+                    {isTamil ? 'உணவு பட்டியல் ஏற்றப்படுகிறது...' : 'Loading food menu...'}
+                  </Text>
+                </View>
+              ) : filteredRestaurantFoods.length === 0 ? (
+                <View style={styles.emptyGrid}>
+                  <Ionicons name="restaurant-outline" size={48} color="#94A3B8" />
+                  <Text style={[styles.emptyGridTitle, { color: theme.textWhite }]}>
+                    {isTamil ? 'உணவுகள் எதுவும் கிடைக்கவில்லை' : 'No food items available'}
+                  </Text>
+                  <Text style={[styles.emptyGridSub, { color: isDarkMode ? '#94A3B8' : '#64748B' }]}>
+                    {isTamil
+                      ? 'இந்த உணவகத்தில் தற்போது உணவு பட்டியல் சேர்க்கப்படவில்லை.'
+                      : 'This restaurant has not added items to their menu yet.'}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.foodListContainer}>
+                  {filteredRestaurantFoods.map(food => {
+                    const inCart = (cart[food.id] && Number(cart[food.id].qty)) || 0;
+                    const isAvailable = food.isAvailable !== false;
+                    const foodImg =
+                      food.imageUrl ||
+                      food.image ||
+                      'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=300&q=80';
+
+                    return (
+                      <View
+                        key={food.id}
+                        style={[
+                          styles.foodItemCard,
+                          {
+                            backgroundColor: isDarkMode ? '#132018' : '#FFFFFF',
+                            borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
+                          },
+                        ]}
+                      >
+                        {/* LEFT COLUMN: Food details */}
+                        <View style={{ flex: 1, paddingRight: 10 }}>
+                          {/* Diet Badge & Category Tag */}
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                            {/* Veg / Non-Veg / Egg icon */}
+                            <View
+                              style={[
+                                styles.dietBadgeBox,
+                                {
+                                  borderColor:
+                                    food.dietType === 'non-veg'
+                                      ? '#DC2626'
+                                      : food.dietType === 'egg'
+                                      ? '#F59E0B'
+                                      : '#16A34A',
+                                },
+                              ]}
+                            >
+                              <View
+                                style={[
+                                  styles.dietBadgeDot,
+                                  {
+                                    backgroundColor:
+                                      food.dietType === 'non-veg'
+                                        ? '#DC2626'
+                                        : food.dietType === 'egg'
+                                        ? '#F59E0B'
+                                        : '#16A34A',
+                                  },
+                                ]}
+                              />
+                            </View>
+                            {food.category ? (
+                              <Text
+                                style={[
+                                  styles.foodCardCategory,
+                                  { color: isDarkMode ? '#94A3B8' : '#64748B' },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {food.category}
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          {/* Food Name */}
+                          <Text
+                            style={[
+                              styles.foodCardName,
+                              { color: isDarkMode ? '#FFFFFF' : '#0F172A' },
+                            ]}
+                            numberOfLines={2}
+                          >
+                            {food.name || food.itemName}
+                          </Text>
+
+                          {/* Price */}
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                            <Text
+                              style={[
+                                styles.foodCardPrice,
+                                { color: theme.neonGreen },
+                              ]}
+                            >
+                              ₹{food.price}
+                            </Text>
+                            {food.originalPrice > food.price && (
+                              <Text style={styles.foodCardOriginalPrice}>
+                                ₹{food.originalPrice}
+                              </Text>
+                            )}
+                          </View>
+
+                          {/* Description */}
+                          {food.description ? (
+                            <Text
+                              style={[
+                                styles.foodCardDesc,
+                                { color: isDarkMode ? '#94A3B8' : '#64748B' },
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {food.description}
+                            </Text>
+                          ) : null}
+
+                          {/* Unavailable label */}
+                          {!isAvailable && (
+                            <Text style={styles.unavailableBadgeText}>
+                              {isTamil ? 'தற்போது கிடைக்கவில்லை' : 'Currently Unavailable'}
+                            </Text>
+                          )}
+                        </View>
+
+                        {/* RIGHT COLUMN: Food image & ADD Button */}
+                        <View style={styles.foodCardRightCol}>
+                          <Image source={{ uri: foodImg }} style={styles.foodCardImage} />
+
+                          <View style={styles.foodCardActionWrap}>
+                            {!isAvailable ? (
+                              <View style={[styles.foodAddBtnDisabled, { backgroundColor: isDarkMode ? '#1F2937' : '#E2E8F0' }]}>
+                                <Text style={[styles.foodAddBtnTextDisabled, { color: '#94A3B8' }]}>
+                                  {isTamil ? 'முடிந்தது' : 'Sold Out'}
+                                </Text>
+                              </View>
+                            ) : inCart === 0 ? (
+                              <TouchableOpacity
+                                style={[
+                                  styles.foodAddBtn,
+                                  {
+                                    backgroundColor: isDarkMode ? '#0E3624' : '#DCFCE7',
+                                    borderColor: isDarkMode ? '#10B981' : '#16A34A',
+                                  },
+                                ]}
+                                onPress={() => handleAddFoodToCart(food, selectedRestaurant)}
+                                activeOpacity={0.8}
+                              >
+                                <Text style={[styles.foodAddBtnText, { color: isDarkMode ? '#10B981' : '#15803D' }]}>
+                                  ADD +
+                                </Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <View style={[styles.foodStepper, { backgroundColor: theme.neonGreen }]}>
+                                <TouchableOpacity
+                                  style={styles.foodStepperAction}
+                                  onPress={() => handleUpdateCartQty(food.id, 'remove')}
+                                  activeOpacity={0.7}
+                                >
+                                  <Ionicons name="remove" size={13} color="#050906" />
+                                </TouchableOpacity>
+                                <Text style={styles.foodStepperQtyText}>{inCart}</Text>
+                                <TouchableOpacity
+                                  style={styles.foodStepperAction}
+                                  onPress={() => handleUpdateCartQty(food.id, 'add')}
+                                  activeOpacity={0.7}
+                                >
+                                  <Ionicons name="add" size={13} color="#050906" />
+                                </TouchableOpacity>
+                              </View>
+                            )}
+                          </View>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              <View style={{ height: 100 }} />
+            </ScrollView>
+          ) : (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.catalogScrollContent}
+            >
+              {/* 1. OFFERS SECTION (Horizontal Scrolling Discount Deals) */}
+              <TopShopsCarousel
+                offers={displayedOffers}
+                loadingOffers={loadingOffers}
+                onSelectOffer={handleSelectOffer}
+                cityName={customerCity}
+                language={language}
+                marketMode={marketMode}
+                isDarkMode={isDarkMode}
+              />
 
             {/* 3. ACTIVE SECTION HEADER & COUNT */}
             <View style={styles.listHeaderRow}>
@@ -1628,8 +2270,9 @@ export default function LiquidGlassHome({ navigation }) {
 
             <View style={{ height: 100 }} />
           </ScrollView>
-        </View>
+        )}
       </View>
+    </View>
 
       {/* PRODUCT PRICE COMPARE MODAL */}
       <ProductCompareModal
@@ -2027,5 +2670,184 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     marginTop: 4,
     textAlign: 'center',
+  },
+  /* Restaurant Mode Styles */
+  restaurantHeaderBanner: {
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  restaurantBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  restaurantBannerAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 1.5,
+    borderColor: '#10B981',
+  },
+  restaurantBannerName: {
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: 0.2,
+  },
+  restaurantStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 10,
+  },
+  restaurantStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  restaurantStatusText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  restaurantMetaText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  foodChipsRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: 10,
+    paddingVertical: 2,
+  },
+  foodCategoryChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  foodCategoryChipText: {
+    fontSize: 11,
+  },
+  foodListContainer: {
+    gap: 10,
+  },
+  foodItemCard: {
+    flexDirection: 'row',
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  dietBadgeBox: {
+    width: 14,
+    height: 14,
+    borderWidth: 1.2,
+    borderRadius: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dietBadgeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  foodCardCategory: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  foodCardName: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  foodCardPrice: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  foodCardOriginalPrice: {
+    fontSize: 12,
+    color: '#94A3B8',
+    textDecorationLine: 'line-through',
+  },
+  foodCardDesc: {
+    fontSize: 11.5,
+    marginTop: 3,
+    lineHeight: 15,
+  },
+  unavailableBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#EF4444',
+    marginTop: 4,
+  },
+  foodCardRightCol: {
+    alignItems: 'center',
+    width: 92,
+  },
+  foodCardImage: {
+    width: 90,
+    height: 90,
+    borderRadius: 14,
+    resizeMode: 'cover',
+  },
+  foodCardActionWrap: {
+    position: 'absolute',
+    bottom: -8,
+    width: 80,
+    alignItems: 'center',
+  },
+  foodAddBtn: {
+    width: 78,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  foodAddBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  foodAddBtnDisabled: {
+    width: 78,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  foodAddBtnTextDisabled: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  foodStepper: {
+    width: 78,
+    height: 28,
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  foodStepperAction: {
+    padding: 3,
+  },
+  foodStepperQtyText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#050906',
   },
 });

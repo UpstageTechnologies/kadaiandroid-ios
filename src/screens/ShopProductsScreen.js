@@ -47,6 +47,12 @@ const ShopProductsScreen = ({ navigation, route }) => {
   const [cart, setCart] = useState({});
   const [loading, setLoading] = useState(true);
   const [addingId, setAddingId] = useState(null);
+  const [isShopOpen, setIsShopOpen] = useState(
+    route.params?.isShopOpen !== false
+  );
+  const [shopType, setShopType] = useState(
+    route.params?.shopType || route.params?.shop?.shopType || ''
+  );
 
   // Flying product animation
   const flyOpacity = useRef(new Animated.Value(0)).current;
@@ -55,6 +61,33 @@ const ShopProductsScreen = ({ navigation, route }) => {
   const flyTranslateX = useRef(new Animated.Value(0)).current;
 
   const [flyingImage, setFlyingImage] = useState(null);
+
+  /* -------------------------------------------------------
+     SHOP STATUS REAL-TIME LISTENER
+  ------------------------------------------------------- */
+
+  useEffect(() => {
+    if (!shopId) return;
+
+    const shopDocRef = doc(db, 'users', shopId);
+    const unsubscribe = onSnapshot(
+      shopDocRef,
+      snapshot => {
+        if (snapshot.exists()) {
+          const data = snapshot.data() || {};
+          setIsShopOpen(data.isShopOpen !== false);
+          if (data.shopType || data.businessType) {
+            setShopType(data.shopType || data.businessType);
+          }
+        }
+      },
+      error => {
+        console.log('SHOP STATUS ERROR:', error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [db, shopId]);
 
   /* -------------------------------------------------------
      INVENTORY
@@ -68,10 +101,12 @@ const ShopProductsScreen = ({ navigation, route }) => {
 
     setLoading(true);
 
-    const targetCollection =
-      marketMode === 'global'
-        ? 'global_inventory'
-        : 'inventory';
+    const isRestaurant = String(shopType || '').trim().toLowerCase() === 'restaurant';
+    const targetCollection = isRestaurant
+      ? 'restaurant_menu'
+      : marketMode === 'global'
+      ? 'global_inventory'
+      : 'inventory';
 
     const inventoryRef = collection(db, 'users', shopId, targetCollection);
 
@@ -81,6 +116,9 @@ const ShopProductsScreen = ({ navigation, route }) => {
         const items = snapshot.docs.map(doc => {
           const data = doc.data() || {};
           const pricing = calculateEffectivePricing(data);
+          const effectivePrice = isRestaurant
+            ? Number(data.price ?? data.salesPrice ?? 0)
+            : pricing.price;
 
           return {
             id: doc.id,
@@ -90,36 +128,39 @@ const ShopProductsScreen = ({ navigation, route }) => {
             marketType: marketMode,
             marketMode,
             inventoryCollection: targetCollection,
+            isOnlineSaleEnabled: data.isOnlineSaleEnabled !== false,
+            isRestaurant,
+            dietType: data.dietType || null,
 
             name:
               data.itemName ||
               data.name ||
-              'Product',
+              (isRestaurant ? 'Food Item' : 'Product'),
 
             brand: data.brand || data.brandName || '',
             subName: data.subName || data.productSubName || data.modelName || data.variant || '',
             model: data.model || data.modelNumber || data.modelNo || '',
-            description: data.description || data.productDescription || data.details || '',
+            description: data.description || data.productDescription || data.servingNotes || data.details || '',
 
-            price: pricing.price,
-            salesPrice: pricing.price,
-            originalPrice: pricing.originalPrice,
-            originalSalesPrice: pricing.originalPrice,
-            mrp: pricing.originalPrice > 0 ? pricing.originalPrice : (Number(data.mrp) || pricing.price),
-            hasDiscount: pricing.hasDiscount,
-            discountPercent: pricing.discountPercent,
-            discountBadge: pricing.discountBadge,
-            discountType: pricing.discountType,
-            discountValue: data.discountValue ?? 0,
+            price: effectivePrice,
+            salesPrice: effectivePrice,
+            originalPrice: isRestaurant ? (Number(data.originalPrice || data.mrp) || effectivePrice) : pricing.originalPrice,
+            originalSalesPrice: isRestaurant ? (Number(data.originalPrice || data.mrp) || effectivePrice) : pricing.originalPrice,
+            mrp: isRestaurant ? (Number(data.originalPrice || data.mrp) || effectivePrice) : (pricing.originalPrice > 0 ? pricing.originalPrice : (Number(data.mrp) || pricing.price)),
+            hasDiscount: isRestaurant ? false : pricing.hasDiscount,
+            discountPercent: isRestaurant ? 0 : pricing.discountPercent,
+            discountBadge: isRestaurant ? null : pricing.discountBadge,
+            discountType: isRestaurant ? null : pricing.discountType,
+            discountValue: isRestaurant ? 0 : (data.discountValue ?? 0),
 
-            quantity: Number(
-              data.quantity || 0
-            ),
+            quantity: isRestaurant
+              ? (data.isAvailable !== false ? 99 : 0)
+              : Number(data.quantity || 0),
 
             category:
               data.category ||
               data.categoryName ||
-              'General',
+              (isRestaurant ? 'Main Course' : 'General'),
 
             subcategory:
               data.subcategory ||
@@ -127,10 +168,10 @@ const ShopProductsScreen = ({ navigation, route }) => {
               '',
 
             img:
+              data.imageUrl ||
               data.image ||
               data.img ||
-              data.imageUrl ||
-              'https://picsum.photos/500',
+              (isRestaurant ? 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=300&q=80' : 'https://picsum.photos/500'),
 
             images: Array.isArray(data.images) && data.images.length ? data.images : undefined,
 
@@ -148,7 +189,10 @@ const ShopProductsScreen = ({ navigation, route }) => {
         });
 
         const availableProducts = items.filter(
-          item => item.quantity > 0
+          item =>
+            item.price > 0 &&
+            item.isOnlineSaleEnabled !== false &&
+            (isRestaurant ? true : item.quantity > 0)
         );
 
         setProducts(availableProducts);
@@ -166,7 +210,7 @@ const ShopProductsScreen = ({ navigation, route }) => {
     );
 
     return () => unsubscribe();
-  }, [db, shopId, shopName, marketMode]);
+  }, [db, shopId, shopName, marketMode, shopType]);
 
   /* -------------------------------------------------------
      LIVE CART
@@ -670,13 +714,19 @@ const ShopProductsScreen = ({ navigation, route }) => {
               style={styles.openRow}
             >
               <View
-                style={styles.openDot}
+                style={[
+                  styles.openDot,
+                  !isShopOpen && styles.closedDot,
+                ]}
               />
 
               <Text
-                style={styles.openText}
+                style={[
+                  styles.openText,
+                  !isShopOpen && styles.closedText,
+                ]}
               >
-                Open now
+                {isShopOpen ? 'Open now' : 'Closed'}
               </Text>
             </View>
 
@@ -1072,10 +1122,18 @@ const styles = StyleSheet.create({
     marginRight: 6,
   },
 
+  closedDot: {
+    backgroundColor: '#ef4444',
+  },
+
   openText: {
     fontSize: 12,
     fontWeight: '600',
     color: '#4f6b5b',
+  },
+
+  closedText: {
+    color: '#ef4444',
   },
 
   headerStoreIcon: {

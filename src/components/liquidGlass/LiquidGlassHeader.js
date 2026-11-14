@@ -64,6 +64,8 @@ export const LiquidGlassHeader = ({
   activeOrders: passedActiveOrders = null,
   orders = [],
   onTrackOrder,
+  isRestaurantMode = false,
+  onToggleRestaurantMode,
 }) => {
   const isTamil = language === 'ta';
   const isGlobal = marketMode === 'global';
@@ -114,6 +116,9 @@ export const LiquidGlassHeader = ({
   }, []);
 
   const openCategory = async category => {
+    if (isRestaurantMode && onToggleRestaurantMode) {
+      onToggleRestaurantMode(false);
+    }
     const requestId = categoryRequestId.current + 1;
     categoryRequestId.current = requestId;
 
@@ -156,6 +161,9 @@ export const LiquidGlassHeader = ({
   };
 
   const selectParentCategory = category => {
+    if (isRestaurantMode && onToggleRestaurantMode) {
+      onToggleRestaurantMode(false);
+    }
     const children = category.id === activeCategoryParent?.id ? subcategories : [];
     if (onSelectCategory) {
       onSelectCategory({
@@ -1303,7 +1311,7 @@ export const LiquidGlassHeader = ({
           />
         )}
 
-        {/* Categories & Integrated Filters Pill */}
+        {/* Categories & Restaurant Filter Pills */}
         <Animated.View
           style={[
             styles.categoriesPillWrap,
@@ -1314,6 +1322,7 @@ export const LiquidGlassHeader = ({
           onLayout={handleCategoriesLayout}
           pointerEvents={isTrackingExpanded ? 'none' : 'auto'}
         >
+          {/* 1. Categories & Filters Pill */}
           <TouchableOpacity
             style={[
               styles.matchingGlassPill,
@@ -1352,7 +1361,7 @@ export const LiquidGlassHeader = ({
                   ? (selectedCategory.level === 'subcategory' && selectedCategory.parentName
                     ? `${isTamil && selectedCategory.parentNameTa ? selectedCategory.parentNameTa : selectedCategory.parentName} › ${isTamil && selectedCategory.nameTa ? selectedCategory.nameTa : selectedCategory.name}`
                     : (isTamil && selectedCategory.nameTa ? selectedCategory.nameTa : (selectedCategory.shortName || selectedCategory.name)))
-                  : (isTamil ? 'பிரிவுகள் & வடிகட்டி' : 'Categories & Filters')}
+                  : (isTamil ? 'பிரிவுகள்' : (isOrderActive ? 'Categories' : 'Categories & Filters'))}
               </Text>
 
               {/* Active filter count badge */}
@@ -1369,6 +1378,59 @@ export const LiquidGlassHeader = ({
               color={activePanel === 'categories' ? theme.neonGreen : (isDarkMode ? '#9CA3AF' : '#64748B')}
               style={{ marginLeft: 4 }}
             />
+          </TouchableOpacity>
+
+          {/* 2. Restaurant Option Pill */}
+          <TouchableOpacity
+            style={[
+              styles.matchingGlassPill,
+              styles.restaurantHeaderPill,
+              {
+                backgroundColor: isRestaurantMode
+                  ? (isDarkMode ? 'rgba(34, 197, 94, 0.22)' : '#DCFCE7')
+                  : (isDarkMode ? '#132018' : '#FFFFFF'),
+                borderColor: isRestaurantMode
+                  ? theme.neonGreen
+                  : (isDarkMode ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)'),
+              },
+            ]}
+            onPress={() => {
+              if (isTrackingExpanded) {
+                handleCollapseTracking();
+              }
+              if (activePanel !== 'none') {
+                handleClosePanel();
+              }
+              triggerHaptic('impactLight');
+              if (onToggleRestaurantMode) {
+                onToggleRestaurantMode(!isRestaurantMode);
+              }
+            }}
+            activeOpacity={0.8}
+          >
+            <View style={styles.pillLeftContent}>
+              <Ionicons
+                name={isRestaurantMode ? 'restaurant' : 'restaurant-outline'}
+                size={13}
+                color={isRestaurantMode ? theme.neonGreen : (isDarkMode ? '#FFFFFF' : '#0F172A')}
+                style={{ marginRight: 5 }}
+              />
+              <Text
+                style={[
+                  styles.matchingPillText,
+                  {
+                    color: isRestaurantMode ? theme.neonGreen : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                    fontWeight: isRestaurantMode ? '800' : '600',
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {isTamil ? 'உணவகம்' : 'Restaurant'}
+              </Text>
+              {isRestaurantMode && (
+                <View style={[styles.restaurantActiveDot, { backgroundColor: theme.neonGreen }]} />
+              )}
+            </View>
           </TouchableOpacity>
         </Animated.View>
 
@@ -2376,6 +2438,45 @@ export const LiquidGlassHeader = ({
                       </Text>
                     )}
 
+                    {!activeCategoryParent && (
+                      <TouchableOpacity
+                        key="category_restaurant_option"
+                        style={[
+                          styles.categoryCard,
+                          {
+                            backgroundColor: isRestaurantMode
+                              ? (isDarkMode ? 'rgba(16, 185, 129, 0.22)' : '#DCFCE7')
+                              : (isDarkMode ? '#132018' : '#F1F5F9'),
+                            borderColor: isRestaurantMode
+                              ? theme.neonGreen
+                              : (isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'),
+                          },
+                        ]}
+                        onPress={() => {
+                          if (onToggleRestaurantMode) onToggleRestaurantMode(true);
+                          handleClosePanel();
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={isTamil ? 'உணவகம் (Foods)' : 'Restaurant Foods'}
+                      >
+                        <Ionicons
+                          name="restaurant-outline"
+                          size={19}
+                          color={isRestaurantMode ? theme.neonGreen : (isDarkMode ? '#34D399' : '#15803D')}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.categoryCardName, { color: theme.textWhite }]} numberOfLines={1}>
+                            {isTamil ? 'உணவகம் (Foods)' : 'Restaurant Foods'}
+                          </Text>
+                        </View>
+                        {isRestaurantMode && (
+                          <View style={[styles.iosCheckboxSm, { borderColor: '#10B981', backgroundColor: '#10B981' }]}>
+                            <Ionicons name="checkmark" size={11} color="#050906" />
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    )}
+
                     {!activeCategoryParent && !categoriesError && categories.map(category => {
                       const isSelected =
                         selectedCategory?.id === category.id ||
@@ -2638,11 +2739,12 @@ export const LiquidGlassHeader = ({
                 <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 10 }}>
                   {[
                     { key: 'all', label: 'All Products', labelTa: 'அனைத்து பொருட்கள்', icon: 'grid-outline' },
+                    { key: 'restaurant', label: 'Restaurant Foods', labelTa: 'உணவக உணவுகள்', icon: 'restaurant-outline' },
                     { key: 'veg', label: '100% Pure Vegetarian', labelTa: '100% தூய சைவம்', icon: 'leaf-outline' },
                     { key: 'organic', label: 'Organic & Farm Fresh', labelTa: 'இயற்கை விவசாய பொருட்கள்', icon: 'nutrition-outline' },
                     { key: 'local', label: 'Nearby Store Exclusives', labelTa: 'உள்ளூர் கடை சிறப்புகள்', icon: 'storefront-outline' },
                   ].map(opt => {
-                    const isOptSelected = selectedType === opt.key;
+                    const isOptSelected = opt.key === 'restaurant' ? isRestaurantMode : selectedType === opt.key;
                     return (
                       <TouchableOpacity
                         key={opt.key}
@@ -2658,7 +2760,14 @@ export const LiquidGlassHeader = ({
                           },
                         ]}
                         onPress={() => {
-                          if (onSelectType) onSelectType(opt.key);
+                          if (opt.key === 'restaurant') {
+                            if (onToggleRestaurantMode) onToggleRestaurantMode(true);
+                          } else {
+                            if (isRestaurantMode && onToggleRestaurantMode) {
+                              onToggleRestaurantMode(false);
+                            }
+                            if (onSelectType) onSelectType(opt.key);
+                          }
                           handleClosePanel();
                         }}
                         activeOpacity={0.75}
@@ -3390,8 +3499,20 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     alignSelf: 'flex-start',
     zIndex: 60,
+  },
+  restaurantHeaderPill: {
+    paddingHorizontal: 11,
+  },
+  restaurantActiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginLeft: 5,
   },
   matchingGlassPill: {
     height: 38,

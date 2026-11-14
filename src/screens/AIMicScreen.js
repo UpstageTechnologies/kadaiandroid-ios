@@ -112,6 +112,8 @@ const makeProduct = (
     data.unit ||
     data.measurement ||
     '',
+
+  isOnlineSaleEnabled: data.isOnlineSaleEnabled !== false,
 });
 
 export default function AIMicScreen({
@@ -281,6 +283,8 @@ export default function AIMicScreen({
           const data =
             snap.data() || {};
 
+          if (data.isOnlineSaleEnabled === false) return;
+
           const product =
             makeProduct(
               snap.id,
@@ -303,6 +307,8 @@ export default function AIMicScreen({
         snap => {
           const data =
             snap.data() || {};
+
+          if (data.isOnlineSaleEnabled === false) return;
 
           const product =
             makeProduct(

@@ -136,6 +136,7 @@ export const StoreSidebarRail = ({
   language = 'en',
   marketMode = 'local',
   isDarkMode = true,
+  isRestaurantMode = false,
 }) => {
   const isTamil = language === 'ta';
   const isGlobal = marketMode === 'global';
@@ -156,6 +157,10 @@ export const StoreSidebarRail = ({
     }
   };
 
+  const defaultStoreFallbackImage = isRestaurantMode
+    ? 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=300&q=80'
+    : 'https://images.unsplash.com/photo-1578916171728-46686eac8d58?auto=format&fit=crop&w=300&q=80';
+
   return (
     <View
       style={[
@@ -170,7 +175,7 @@ export const StoreSidebarRail = ({
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
       >
-        {/* 1. "ALL STORES" ITEM */}
+        {/* 1. "ALL STORES / ALL RESTAURANTS" ITEM */}
         <TouchableOpacity
           style={[styles.railItem, isAllActive && styles.railItemActive]}
           activeOpacity={0.8}
@@ -188,8 +193,8 @@ export const StoreSidebarRail = ({
             ]}
           >
             <Ionicons
-              name="apps"
-              size={24}
+              name={isRestaurantMode ? 'restaurant' : 'apps'}
+              size={22}
               color={isAllActive ? '#10B981' : (isDarkMode ? '#A7F3D0' : '#475569')}
             />
           </View>
@@ -203,30 +208,41 @@ export const StoreSidebarRail = ({
             ]}
             numberOfLines={2}
           >
-            {isTamil ? 'அனைத்து கடைகள்' : 'All Stores'}
+            {isRestaurantMode
+              ? (isTamil ? 'அனைத்து உணவகங்கள்' : 'All Restaurants')
+              : (isTamil ? 'அனைத்து கடைகள்' : 'All Stores')}
           </Text>
         </TouchableOpacity>
 
-        {/* 2. STORES SECTION DIVIDER */}
+        {/* 2. STORES / RESTAURANTS SECTION DIVIDER */}
         <View style={styles.storeSectionHeader}>
           <View style={[styles.sectionDivider, { backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)' }]} />
           <View style={styles.sectionTitleRow}>
-            <Ionicons name="storefront-outline" size={10} color="#10B981" />
+            <Ionicons
+              name={isRestaurantMode ? 'restaurant-outline' : 'storefront-outline'}
+              size={10}
+              color="#10B981"
+            />
             <Text style={styles.sectionHeaderText}>
-              {isTamil ? 'கடைகள்' : 'STORES'}
+              {isRestaurantMode
+                ? (isTamil ? 'உணவகங்கள்' : 'RESTAURANTS')
+                : (isTamil ? 'கடைகள்' : 'STORES')}
             </Text>
           </View>
         </View>
 
-        {/* 3. LIST OF LOCAL STORES */}
+        {/* 3. LIST OF LOCAL STORES / RESTAURANTS */}
         {displayShops.map(shop => {
           const isSelected = selectedShop?.id === shop.id;
-          const displayName = shop.shopName || shop.name || 'Store';
+          const displayName = shop.shopName || shop.name || (isRestaurantMode ? 'Restaurant' : 'Store');
           const imageUrl =
             shop.shopImage ||
             shop.profileImage ||
             shop.image ||
-            'https://images.unsplash.com/photo-1578916171728-46686eac8d58?auto=format&fit=crop&w=300&q=80';
+            defaultStoreFallbackImage;
+          const isOpen = shop.isShopOpen !== false;
+          const statusDotColor = isOpen ? '#10B981' : '#EF4444';
+          const distanceLabel = shop.distanceText || (shop.distanceKm ? `${shop.distanceKm} km` : null);
 
           return (
             <TouchableOpacity
@@ -237,21 +253,23 @@ export const StoreSidebarRail = ({
             >
               {isSelected && <View style={styles.activeIndicatorBar} />}
 
-              <View
-                style={[
-                  styles.avatarCircle,
-                  {
-                    borderColor: isSelected ? '#10B981' : (isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)'),
-                    backgroundColor: isDarkMode ? '#16231B' : '#F1F5F9',
-                  },
-                ]}
-              >
-                <Image source={{ uri: imageUrl }} style={styles.avatarImage} />
+              <View style={styles.avatarWrapper}>
+                <View
+                  style={[
+                    styles.avatarCircle,
+                    {
+                      borderColor: isSelected ? '#10B981' : (isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)'),
+                      backgroundColor: isDarkMode ? '#16231B' : '#F1F5F9',
+                    },
+                  ]}
+                >
+                  <Image source={{ uri: imageUrl }} style={styles.avatarImage} />
+                </View>
                 <View
                   style={[
                     styles.posDotBadge,
                     {
-                      backgroundColor: '#10B981',
+                      backgroundColor: statusDotColor,
                       borderColor: isDarkMode ? '#0B120E' : '#FFFFFF',
                     },
                   ]}
@@ -270,6 +288,12 @@ export const StoreSidebarRail = ({
               >
                 {displayName}
               </Text>
+
+              {distanceLabel && (
+                <Text style={styles.subInfoLabel} numberOfLines={1}>
+                  {distanceLabel}
+                </Text>
+              )}
             </TouchableOpacity>
           );
         })}
@@ -311,6 +335,11 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 3,
     borderBottomLeftRadius: 3,
   },
+  avatarWrapper: {
+    width: 50,
+    height: 50,
+    position: 'relative',
+  },
   avatarCircle: {
     width: 50,
     height: 50,
@@ -319,7 +348,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
   avatarImage: {
     width: '100%',
@@ -329,12 +357,13 @@ const styles = StyleSheet.create({
   },
   posDotBadge: {
     position: 'absolute',
-    bottom: 1,
-    right: 1,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+    bottom: 0,
+    right: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
     borderWidth: 1.5,
+    zIndex: 2,
   },
   itemLabel: {
     fontSize: 10.5,

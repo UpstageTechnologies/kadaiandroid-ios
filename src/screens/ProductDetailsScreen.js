@@ -261,6 +261,8 @@ const normalizeProduct = (
       data.quantity || 0,
     ),
 
+    isOnlineSaleEnabled: data.isOnlineSaleEnabled !== false,
+
     rating: Number(
       data.rating ||
         data.averageRating ||
@@ -679,7 +681,10 @@ const playCartPopAnimation = () => {
               sellerData.status !== 'suspended' &&
               sellerData.status !== 'inactive';
 
-            if (!isSellerActive && sellerDoc.id !== routeProduct.shopId) {
+            if (
+              (sellerData.isOnlineShoppingEnabled === false || !isSellerActive) &&
+              sellerDoc.id !== routeProduct.shopId
+            ) {
               return;
             }
 
@@ -829,8 +834,8 @@ const playCartPopAnimation = () => {
                         );
 
                       if (
-                        candidate.quantity <=
-                        0
+                        candidate.quantity <= 0 ||
+                        candidate.isOnlineSaleEnabled === false
                       ) {
                         return;
                       }

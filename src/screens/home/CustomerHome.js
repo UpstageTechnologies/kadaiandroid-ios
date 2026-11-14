@@ -509,7 +509,10 @@ const unsubscribe = onSnapshot(
             Number.isFinite(Number(customerLon));
 
           snapshot.forEach(docSnap => {
-            const data = docSnap.data();
+            const data = docSnap.data() || {};
+            if (data.isOnlineShoppingEnabled === false) {
+              return;
+            }
             const sellerAddress = data?.address || {};
 
             if (marketMode === 'global') {
@@ -664,7 +667,8 @@ marketMode,
   );
 
   snapshot.forEach(doc => {
-    const data = doc.data();
+    const data = doc.data() || {};
+    if (data.isOnlineSaleEnabled === false) return;
 
     const quantity = Number(
       data.quantity || 0
@@ -814,6 +818,7 @@ marketMode,
             data?.businessName ||
             data?.name ||
             'Shop',
+          isShopOpen: data?.isShopOpen !== false,
         
 img:
   getImageUri(data?.[`${marketMode}_shopImage`]) ||
@@ -874,6 +879,7 @@ img:
           img: shopImage,
           shopLocation,
           distanceKm,
+          isShopOpen: shopMeta.isShopOpen !== false,
         });
       }
     });
@@ -1295,6 +1301,7 @@ const updateQty = async (itemId, action) => {
                                 index % STORE_FALLBACK_IMAGES.length
                               ],
                             marketMode,
+                            isShopOpen: store.isShopOpen !== false,
                           })
                         }
                       >

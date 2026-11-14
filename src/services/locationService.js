@@ -1390,6 +1390,7 @@ export async function fetchAvailableStoreLocations() {
 
     sellersSnap.forEach(docSnap => {
       const data = docSnap.data() || {};
+      if (data.isOnlineShoppingEnabled === false) return;
       const coords = getSellerCoordinates(data);
 
       const rawCountry = (

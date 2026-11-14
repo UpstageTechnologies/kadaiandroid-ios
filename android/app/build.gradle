@@ -88,8 +88,8 @@ android {
         applicationId "com.upstage.kadai"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 12
-        versionName "1.0.11"
+        versionCode 15
+        versionName "1.0.14"
     }
    signingConfigs {
     
