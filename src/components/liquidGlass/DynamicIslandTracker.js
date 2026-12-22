@@ -317,6 +317,13 @@ export default function DynamicIslandTracker({ navigationRef }) {
       ? activeOrder.items.reduce((s, it) => s + (Number(it?.qty) || 1), 0)
       : 1);
 
+  const isRestaurant = Boolean(
+    activeOrder.isRestaurant ||
+    String(activeOrder.orderType || '').toLowerCase() === 'restaurant' ||
+    String(activeOrder.shopType || '').toLowerCase() === 'restaurant' ||
+    (Array.isArray(activeOrder.orderedShops) && activeOrder.orderedShops.some(s => s.isRestaurant || String(s.shopType || '').toLowerCase() === 'restaurant'))
+  );
+
   const s = (activeOrder.status || '').toLowerCase();
   let statusBadgeText = '';
   let etaCountdownText = '';
@@ -336,9 +343,13 @@ export default function DynamicIslandTracker({ navigationRef }) {
       ? (isTamil ? '📦 கூரியர் பயணத்தில்' : '📦 In Transit')
       : (isTamil ? '⚡ ~14 நிமி' : '⚡ ~14 mins');
     stepIndex = 2;
-  } else if (s.includes('pack') || s.includes('ready') || s.includes('accept')) {
-    statusBadgeText = isTamil ? 'பொருட்கள் தயார்' : 'Packing Items';
-    etaCountdownText = isTamil ? '📦 பேக் செய்யப்படுகிறது' : '📦 Store Packing';
+  } else if (s.includes('pack') || s.includes('ready') || s.includes('prepar') || s.includes('cook') || s.includes('accept')) {
+    statusBadgeText = isRestaurant
+      ? (isTamil ? 'உணவு தயாராகிறது' : 'Cooking Food')
+      : (isTamil ? 'பொருட்கள் தயார்' : 'Packing Items');
+    etaCountdownText = isRestaurant
+      ? (isTamil ? '🍳 சமையலறையில்' : '🍳 Kitchen Cooking')
+      : (isTamil ? '📦 பேக் செய்யப்படுகிறது' : '📦 Store Packing');
     stepIndex = 1;
   } else if (s === 'delivered' || s === 'completed' || s.endsWith('delivered')) {
     statusBadgeText = isTamil ? 'டெலிவரி செய்யப்பட்டது' : 'Delivered';
@@ -346,7 +357,9 @@ export default function DynamicIslandTracker({ navigationRef }) {
     stepIndex = 3;
   } else {
     statusBadgeText = isTamil ? 'பதிவானது' : 'Order Placed';
-    etaCountdownText = isTamil ? '🎉 ஆர்டர் தயார்' : '🎉 Store Preparing';
+    etaCountdownText = isRestaurant
+      ? (isTamil ? '🎉 உணவகம் பெற்றது' : '🎉 Order Received')
+      : (isTamil ? '🎉 ஆர்டர் தயார்' : '🎉 Store Preparing');
     stepIndex = 0;
   }
 
@@ -354,7 +367,7 @@ export default function DynamicIslandTracker({ navigationRef }) {
     setIsExpanded(false);
     morphAnim.setValue(0);
     if (navigationRef && navigationRef.isReady && navigationRef.isReady()) {
-      navigationRef.navigate('TrackOrderScreen', { orderId });
+      navigationRef.navigate('TrackOrderScreen', { orderId, isRestaurant });
     }
   };
 
@@ -452,7 +465,7 @@ export default function DynamicIslandTracker({ navigationRef }) {
                 ]}
               >
                 <Ionicons
-                  name={isGlobal ? 'bus' : 'bicycle'}
+                  name={isRestaurant ? 'restaurant' : isGlobal ? 'bus' : 'bicycle'}
                   size={14}
                   color={theme.neonGreen}
                 />

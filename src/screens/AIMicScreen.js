@@ -26,6 +26,7 @@ import {
 } from 'react-native-safe-area-context';
 
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { InlineListSkeleton } from '../components/ui/Skeleton';
 
 import { getApp } from '@react-native-firebase/app';
 
@@ -2090,14 +2091,9 @@ ${requestText}`,
                     Checking local and global shops
                   </Text>
 
-                  <ActivityIndicator
-                    style={{
-                      marginTop: 10,
-                    }}
-                    color={
-                      GREEN
-                    }
-                  />
+                  <View style={{ width: '100%', marginTop: 14, paddingHorizontal: 14 }}>
+                    <InlineListSkeleton isDarkMode={false} count={2} />
+                  </View>
                 </>
               ) : isListening ? (
                 <>

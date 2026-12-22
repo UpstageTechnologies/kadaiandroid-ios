@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, Platform, LogBox } from 'react-native';
+import { AppState, DeviceEventEmitter, Platform, LogBox } from 'react-native';
 
 // Permanently suppress LogBox warning toast banners across app launch and runtime
 LogBox.ignoreAllLogs();
@@ -20,9 +20,18 @@ import AppNavigator, {
 } from './src/app/navigation/AppNavigator';
 import NotificationService from './src/notification/NotificationService';
 import { LaunchMotionGraphic } from './src/components/liquidGlass/LaunchMotionGraphic';
+import { RestaurantRevealOverlay } from './src/components/liquidGlass/RestaurantRevealOverlay';
 
 export default function App() {
   const [showLaunchGraphic, setShowLaunchGraphic] = useState(true);
+  const [restaurantTransition, setRestaurantTransition] = useState<any>(null);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('KADAI_RESTAURANT_REVEAL', payload => {
+      setRestaurantTransition(payload || null);
+    });
+    return () => sub.remove();
+  }, []);
   useEffect(() => {
     let isMounted = true;
     const navigationRefAny = navigationRef as any;
@@ -132,6 +141,22 @@ export default function App() {
       {showLaunchGraphic && (
         <LaunchMotionGraphic onFinish={() => setShowLaunchGraphic(false)} />
       )}
+      <RestaurantRevealOverlay
+        transition={restaurantTransition}
+        language={restaurantTransition?.language || 'en'}
+        onCoveredScreen={() => {
+          DeviceEventEmitter.emit('KADAI_RESTAURANT_REVEAL_COVERED', {
+            id: restaurantTransition?.id,
+            targetMode: restaurantTransition?.direction === 'enter',
+          });
+        }}
+        onAnimationEnd={() => {
+          setRestaurantTransition(null);
+          DeviceEventEmitter.emit('KADAI_RESTAURANT_REVEAL_DONE', {
+            id: restaurantTransition?.id,
+          });
+        }}
+      />
     </SafeAreaProvider>
   );
 }

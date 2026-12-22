@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
@@ -43,9 +45,11 @@
 		<true/>
 	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Kadai needs your location to find and deliver products from verified neighborhood retail stores within 3km.</string>
+	<string>Upstage Kadai uses your location while using the app to find nearby shops and show relevant local products.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Use your microphone to search for products with your voice.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Upstage Kadai needs access to your photos so you can select and upload profile pictures and other images when using the app.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Convert your spoken shopping request to text.</string>
 	<key>RCTNewArchEnabled</key>

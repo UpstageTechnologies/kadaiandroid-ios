@@ -10,8 +10,7 @@ import {
   StyleSheet,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
   StatusBar,
   Alert,
@@ -21,6 +20,7 @@ import {
 } from 'react-native';
 
 import {SafeAreaView} from 'react-native-safe-area-context';
+import {KeyboardAwareScrollView} from '../../components/ui';
 
 import {
   getAuth,
@@ -124,8 +124,9 @@ const COUNTRIES = [
 // LOGIN SCREEN
 // ============================================================
 
-export default function LoginScreen({navigation}) {
+export default function LoginScreen({navigation, route}) {
   const db = getFirestore();
+  const { pendingAction, returnRoute, returnParams } = route?.params || {};
 
   const {setRegistrationInProgress} =
     useContext(AuthContext);
@@ -257,16 +258,7 @@ export default function LoginScreen({navigation}) {
 
 
       // ------------------------------------------------------
-      // NEW CUSTOMER
-      // ------------------------------------------------------
-
-      if (!customerExists) {
-        await setRegistrationInProgress(true);
-      }
-
-
-      // ------------------------------------------------------
-      // OTP SCREEN
+      // OTP SCREEN (both new & existing users verify OTP directly)
       // ------------------------------------------------------
 
       navigation.navigate(
@@ -277,6 +269,9 @@ export default function LoginScreen({navigation}) {
           mode: customerExists
             ? 'login'
             : 'register',
+          pendingAction,
+          returnRoute,
+          returnParams,
         },
       );
 
@@ -384,41 +379,41 @@ export default function LoginScreen({navigation}) {
         translucent={false}
       />
 
-      <KeyboardAvoidingView
+      <KeyboardAwareScrollView
         style={styles.flexOne}
-        behavior={
-          Platform.OS === 'ios'
-            ? 'padding'
-            : undefined
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={
+          styles.scrollContent
         }
+        bounces={false}
       >
-
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={
-            Platform.OS === 'ios'
-              ? 'interactive'
-              : 'on-drag'
-          }
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={
-            styles.scrollContent
-          }
-          bounces={false}
-        >
 
           {/* ==================================================
               TOP BRAND
           ================================================== */}
 
-          <View style={styles.topBar}>
-
-            <View style={styles.logoRow}>
-
-
-
-            </View>
-
+          <View style={[styles.topBar, { justifyContent: 'flex-start', paddingHorizontal: 16 }]}>
+            <TouchableOpacity
+              onPress={() => {
+                if (navigation.canGoBack()) {
+                  navigation.goBack();
+                } else {
+                  navigation.navigate('CustomerHome');
+                }
+              }}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                backgroundColor: '#DCF6E6',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel="Back to browsing"
+            >
+              <Icon name="arrow-back" size={20} color={COLORS.primary} />
+            </TouchableOpacity>
           </View>
 
 
@@ -576,6 +571,10 @@ export default function LoginScreen({navigation}) {
                 maxLength={15}
                 editable={!loading}
                 returnKeyType="done"
+                onSubmitEditing={() => {
+                  Keyboard.dismiss();
+                  if (!loading) handleLogin();
+                }}
                 selectionColor={
                   COLORS.primary
                 }
@@ -765,9 +764,7 @@ export default function LoginScreen({navigation}) {
             Terms & Privacy Policy
           </Text>
 
-        </ScrollView>
-
-      </KeyboardAvoidingView>
+        </KeyboardAwareScrollView>
 
 
       {/* ======================================================
@@ -886,6 +883,7 @@ export default function LoginScreen({navigation}) {
               renderItem={renderCountryItem}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
+              keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
               contentContainerStyle={
                 styles.countryList
               }

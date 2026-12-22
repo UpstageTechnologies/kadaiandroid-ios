@@ -6,6 +6,8 @@ import {
   TouchableOpacity,
   TextInput,
   ScrollView,
+  FlatList,
+  Pressable,
   Animated,
   Image,
   Platform,
@@ -22,6 +24,8 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import { TEXTURED_DARK, TEXTURED_LIGHT } from './theme';
 import { triggerHaptic } from './safeHaptics';
 import { DeliveryLocationFlowModal } from './AddressManagementModals';
+import { CategoryGridSkeleton } from '../ui/Skeleton';
+import { KeyboardAwareScrollView } from '../ui/KeyboardAwareScrollView';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 const FULL_BAR_WIDTH = screenWidth - 20; // 10px padding on each side from headerOuter
@@ -46,10 +50,17 @@ export const LiquidGlassHeader = ({
   selectedCategory = null,
   onSelectCategory,
   categories = [],
+  totalProductCount = 0,
   categoriesLoading = false,
   categoriesError = null,
   onRetryCategories,
   onLoadSubcategories,
+  availableSizes = [],
+  selectedSize = 'all',
+  onSelectSize,
+  availableVariants = [],
+  selectedVariant = 'all',
+  onSelectVariant,
   language = 'en',
   isDarkMode = true,
   navigation,
@@ -100,6 +111,37 @@ export const LiquidGlassHeader = ({
   const [subcategoriesLoading, setSubcategoriesLoading] = useState(false);
   const [subcategoriesError, setSubcategoriesError] = useState(null);
   const categoryRequestId = useRef(0);
+  const restaurantPillRef = useRef(null);
+  const restaurantPillOriginRef = useRef(null);
+  const filterBarRef = useRef(null);
+  const [trackingAnchorY, setTrackingAnchorY] = useState(Math.max((insets?.top || 0) + 56, 108));
+
+  const captureRestaurantOrigin = useCallback(callback => {
+    const node = restaurantPillRef.current;
+    if (node && typeof node.measureInWindow === 'function') {
+      node.measureInWindow((x, y, width, height) => {
+        if (width > 0 && height > 0) {
+          const rect = { x, y, width, height };
+          restaurantPillOriginRef.current = rect;
+          callback(rect);
+        } else {
+          callback(restaurantPillOriginRef.current);
+        }
+      });
+    } else {
+      callback(restaurantPillOriginRef.current);
+    }
+  }, []);
+
+  const triggerRestaurantModeWithOrigin = useCallback(
+    nextMode => {
+      if (!onToggleRestaurantMode) return;
+      captureRestaurantOrigin(rect => {
+        onToggleRestaurantMode(nextMode, rect);
+      });
+    },
+    [captureRestaurantOrigin, onToggleRestaurantMode],
+  );
 
   useEffect(() => {
     if (activePanel !== 'categories') {
@@ -117,7 +159,7 @@ export const LiquidGlassHeader = ({
 
   const openCategory = async category => {
     if (isRestaurantMode && onToggleRestaurantMode) {
-      onToggleRestaurantMode(false);
+      triggerRestaurantModeWithOrigin(false);
     }
     const requestId = categoryRequestId.current + 1;
     categoryRequestId.current = requestId;
@@ -162,7 +204,7 @@ export const LiquidGlassHeader = ({
 
   const selectParentCategory = category => {
     if (isRestaurantMode && onToggleRestaurantMode) {
-      onToggleRestaurantMode(false);
+      triggerRestaurantModeWithOrigin(false);
     }
     const children = category.id === activeCategoryParent?.id ? subcategories : [];
     if (onSelectCategory) {
@@ -176,16 +218,13 @@ export const LiquidGlassHeader = ({
     handleClosePanel();
   };
 
-  // Checkout form states
-  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState('UPI');
+  // Checkout form states (COD active; UPI, Credit Card & Debit Card marked Coming Soon)
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState('COD');
   const [selectedUpiApp, setSelectedUpiApp] = useState('gpay');
   const [deliveryInstruction, setDeliveryInstruction] = useState('door');
-  const [couponCode, setCouponCode] = useState('');
-  const [appliedDiscount, setAppliedDiscount] = useState(0);
-  const [couponMsg, setCouponMsg] = useState('');
   const [orderPlacing, setOrderPlacing] = useState(false);
 
-  // Cart math
+  // Cart math (no Delivery Fee or Platform Fee charged)
   const cartItemsArray = (Array.isArray(cart) ? cart : Object.values(cart || {})).filter(
     item => item && (Number(item.qty) || 0) > 0
   );
@@ -194,9 +233,7 @@ export const LiquidGlassHeader = ({
     (sum, item) => sum + (Number(item.price) || 0) * (Number(item.qty) || 1),
     0
   );
-  const deliveryFee = cartTotal >= 199 || cartTotal === 0 ? 0 : (isGlobal ? 45 : 25);
-  const platformFee = cartTotal > 0 ? 2 : 0;
-  const finalPayable = Math.max(0, cartTotal + deliveryFee + platformFee - appliedDiscount);
+  const finalPayable = Math.max(0, cartTotal);
 
   // Helper calculations for Last Order Live Tracking in Location Chooser
   const lastOrderShopName =
@@ -384,7 +421,9 @@ export const LiquidGlassHeader = ({
     (selectedCategory ? 1 : 0) +
     (sortBy && sortBy !== 'popular' ? 1 : 0) +
     (selectedType && selectedType !== 'all' ? 1 : 0) +
-    (priceRange && priceRange !== 'all' ? 1 : 0);
+    (priceRange && priceRange !== 'all' ? 1 : 0) +
+    (selectedSize && selectedSize !== 'all' ? 1 : 0) +
+    (selectedVariant && selectedVariant !== 'all' ? 1 : 0);
 
   // Subtle, minimal breathing glow animation across the whole Live Tracking Pill
   const pillGlowAnim = useRef(new Animated.Value(0.05)).current;
@@ -536,29 +575,33 @@ export const LiquidGlassHeader = ({
       handleCollapseTracking();
       return;
     }
-    setIsTrackingExpanded(true);
-    Animated.spring(trackingMorphAnim, {
-      toValue: 1,
-      damping: 22,
-      mass: 0.8,
-      stiffness: 180,
-      overshootClamping: true,
-      useNativeDriver: false,
-    }).start();
+    const openExpandedModal = () => {
+      setIsTrackingExpanded(true);
+      Animated.spring(trackingMorphAnim, {
+        toValue: 1,
+        damping: 22,
+        mass: 0.8,
+        stiffness: 180,
+        overshootClamping: true,
+        useNativeDriver: false,
+      }).start();
+    };
+    if (filterBarRef.current && typeof filterBarRef.current.measureInWindow === 'function') {
+      filterBarRef.current.measureInWindow((_x, y, _w, _h) => {
+        if (Number.isFinite(y) && y > 20 && y < screenHeight * 0.5) {
+          setTrackingAnchorY(Math.round(y));
+        }
+        openExpandedModal();
+      });
+    } else {
+      openExpandedModal();
+    }
   };
 
   const handleCollapseTracking = () => {
     triggerHaptic('impactLight');
-    Animated.spring(trackingMorphAnim, {
-      toValue: 0,
-      damping: 22,
-      mass: 0.8,
-      stiffness: 200,
-      overshootClamping: true,
-      useNativeDriver: false,
-    }).start(() => {
-      setIsTrackingExpanded(false);
-    });
+    trackingMorphAnim.setValue(0);
+    setIsTrackingExpanded(false);
   };
 
   // Auto-collapse tracking when order is no longer active
@@ -579,69 +622,29 @@ export const LiquidGlassHeader = ({
     }
   }, [categoriesWidth]);
 
-  // Live Tracking Pill compact width stretches from (categoriesWidth + 8px gap) to the right edge (right: 0)
-  const compactTrackingWidth = Math.max(140, FULL_BAR_WIDTH - categoriesWidth - 8);
+  // Live Tracking Pill compact width stretches from (categoriesWidth + 6px gap) to right edge without overlapping Restaurant pill
+  const compactTrackingWidth = Math.max(96, FULL_BAR_WIDTH - categoriesWidth - 6);
 
-  // Interpolations for smooth morphing in Row 2 (Zero layout jumping, clamped bounds)
-  const categoriesOpacity = isOrderActive
-    ? trackingMorphAnim.interpolate({
-        inputRange: [0, 0.35],
-        outputRange: [1, 0],
-        extrapolate: 'clamp',
-      })
-    : 1;
+  // Interpolations for compact pill rendering
+  const categoriesOpacity = 1;
 
-  const trackingWidth = trackingMorphAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [compactTrackingWidth, FULL_BAR_WIDTH],
-    extrapolate: 'clamp',
-  });
+  const trackingWidth = compactTrackingWidth;
 
   const expandedPanelHeight = isMultiOrder
-    ? Math.min(270, 48 + (activeOrdersCount * 86))
-    : 156;
+    ? Math.min(Math.round(screenHeight * 0.56), Math.max(220, 56 + (activeOrdersCount * 102)))
+    : 168;
 
-  const trackingHeight = trackingMorphAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [38, expandedPanelHeight],
-    extrapolate: 'clamp',
-  });
+  const trackingHeight = 38;
 
-  const trackingBorderRadius = trackingMorphAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [19, 20],
-    extrapolate: 'clamp',
-  });
+  const trackingBorderRadius = 19;
 
-  const compactOpacity = trackingMorphAnim.interpolate({
-    inputRange: [0, 0.25],
-    outputRange: [1, 0],
-    extrapolate: 'clamp',
-  });
+  const compactOpacity = 1;
 
-  const expandedOpacity = trackingMorphAnim.interpolate({
-    inputRange: [0.35, 1],
-    outputRange: [0, 1],
-    extrapolate: 'clamp',
-  });
+  const expandedOpacity = 1;
 
-  const trackingBorderColor = trackingMorphAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [
-      isDarkMode ? 'rgba(16, 185, 129, 0.55)' : 'rgba(16, 185, 129, 0.45)',
-      '#10B981',
-    ],
-    extrapolate: 'clamp',
-  });
+  const trackingBorderColor = isDarkMode ? 'rgba(16, 185, 129, 0.55)' : 'rgba(16, 185, 129, 0.45)';
 
-  const trackingBgColor = trackingMorphAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [
-      isDarkMode ? '#0E3624' : '#DCFCE7',
-      isDarkMode ? '#08120B' : '#FFFFFF',
-    ],
-    extrapolate: 'clamp',
-  });
+  const trackingBgColor = isDarkMode ? '#0E3624' : '#DCFCE7';
 
   // If market mode changes and current notification does not match mode, dismiss immediately
   useEffect(() => {
@@ -880,8 +883,13 @@ export const LiquidGlassHeader = ({
     });
   };
 
-  // Open full-page express checkout
+  // Open full-page express checkout (requires login for guests)
   const handleExpandToCheckout = () => {
+    if (!userId && navigation) {
+      handleClosePanel();
+      navigation.navigate('Login', { returnRoute: 'CustomerHome' });
+      return;
+    }
     setIsCheckoutExpanded(true);
   };
 
@@ -890,18 +898,13 @@ export const LiquidGlassHeader = ({
     setIsCheckoutExpanded(false);
   };
 
-  const handleApplyCoupon = () => {
-    const code = couponCode.trim().toUpperCase();
-    if (code === 'KADAI50' || code === 'LOCAL50') {
-      const disc = Math.min(50, Math.round(cartTotal * 0.2));
-      setAppliedDiscount(disc);
-      setCouponMsg(isTamil ? `₹${disc} தள்ளுபடி வெற்றிகரமாக சேர்க்கப்பட்டது!` : `₹${disc} coupon discount applied!`);
-    } else {
-      setCouponMsg(isTamil ? 'செல்லுபடியாகாத குறியீடு (KADAI50 பயன்படுத்தவும்)' : 'Invalid code (Try KADAI50)');
-    }
-  };
-
   const handlePlaceOrderSubmit = async () => {
+    if (!userId && navigation) {
+      setIsCheckoutExpanded(false);
+      handleClosePanel();
+      navigation.navigate('Login', { returnRoute: 'CustomerHome' });
+      return;
+    }
     if (cartItemsArray.length === 0) {
       Alert.alert(isTamil ? 'கார்ட் காலியாக உள்ளது' : 'Cart is empty');
       return;
@@ -913,7 +916,7 @@ export const LiquidGlassHeader = ({
           paymentMethod: checkoutPaymentMethod,
           upiApp: selectedUpiApp,
           deliveryInstruction,
-          appliedDiscount,
+          appliedDiscount: 0,
           totalAmount: finalPayable,
         });
       }
@@ -1300,17 +1303,12 @@ export const LiquidGlassHeader = ({
         </Animated.View>
       )}
 
-      {/* 3. ROW 2: CATEGORIES & FILTERS (INTEGRATED) + DYNAMIC LIVE TRACKING PILL */}
-      <View style={styles.filterBarContainer}>
-        {/* Transparent Backdrop to collapse tracking when tapping anywhere outside */}
-        {isTrackingExpanded && (
-          <TouchableOpacity
-            style={styles.trackingBackdrop}
-            activeOpacity={1}
-            onPress={handleCollapseTracking}
-          />
-        )}
-
+      {/* 3. ROW 2: CATEGORIES & FILTERS (INTEGRATED) + RESTAURANT + LIVE ORDER PILL */}
+      <View
+        ref={filterBarRef}
+        collapsable={false}
+        style={styles.filterBarContainer}
+      >
         {/* Categories & Restaurant Filter Pills */}
         <Animated.View
           style={[
@@ -1320,7 +1318,7 @@ export const LiquidGlassHeader = ({
             },
           ]}
           onLayout={handleCategoriesLayout}
-          pointerEvents={isTrackingExpanded ? 'none' : 'auto'}
+          pointerEvents="auto"
         >
           {/* 1. Categories & Filters Pill */}
           <TouchableOpacity
@@ -1381,60 +1379,74 @@ export const LiquidGlassHeader = ({
           </TouchableOpacity>
 
           {/* 2. Restaurant Option Pill */}
-          <TouchableOpacity
-            style={[
-              styles.matchingGlassPill,
-              styles.restaurantHeaderPill,
-              {
-                backgroundColor: isRestaurantMode
-                  ? (isDarkMode ? 'rgba(34, 197, 94, 0.22)' : '#DCFCE7')
-                  : (isDarkMode ? '#132018' : '#FFFFFF'),
-                borderColor: isRestaurantMode
-                  ? theme.neonGreen
-                  : (isDarkMode ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)'),
-              },
-            ]}
-            onPress={() => {
-              if (isTrackingExpanded) {
-                handleCollapseTracking();
-              }
-              if (activePanel !== 'none') {
-                handleClosePanel();
-              }
-              triggerHaptic('impactLight');
-              if (onToggleRestaurantMode) {
-                onToggleRestaurantMode(!isRestaurantMode);
-              }
+          <View
+            ref={restaurantPillRef}
+            collapsable={false}
+            onLayout={() => {
+              requestAnimationFrame(() => {
+                restaurantPillRef.current?.measureInWindow((x, y, width, height) => {
+                  if (width > 0 && height > 0) {
+                    restaurantPillOriginRef.current = { x, y, width, height };
+                  }
+                });
+              });
             }}
-            activeOpacity={0.8}
           >
-            <View style={styles.pillLeftContent}>
-              <Ionicons
-                name={isRestaurantMode ? 'restaurant' : 'restaurant-outline'}
-                size={13}
-                color={isRestaurantMode ? theme.neonGreen : (isDarkMode ? '#FFFFFF' : '#0F172A')}
-                style={{ marginRight: 5 }}
-              />
-              <Text
-                style={[
-                  styles.matchingPillText,
-                  {
-                    color: isRestaurantMode ? theme.neonGreen : (isDarkMode ? '#FFFFFF' : '#0F172A'),
-                    fontWeight: isRestaurantMode ? '800' : '600',
-                  },
-                ]}
-                numberOfLines={1}
-              >
-                {isTamil ? 'உணவகம்' : 'Restaurant'}
-              </Text>
-              {isRestaurantMode && (
-                <View style={[styles.restaurantActiveDot, { backgroundColor: theme.neonGreen }]} />
-              )}
-            </View>
-          </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.matchingGlassPill,
+                styles.restaurantHeaderPill,
+                {
+                  backgroundColor: isRestaurantMode
+                    ? (isDarkMode ? '#4A0E1C' : '#FFF7ED')
+                    : (isDarkMode ? '#132018' : '#FFFFFF'),
+                  borderColor: isRestaurantMode
+                    ? '#EA580C'
+                    : (isDarkMode ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)'),
+                },
+              ]}
+              onPress={() => {
+                if (isTrackingExpanded) {
+                  handleCollapseTracking();
+                }
+                if (activePanel !== 'none') {
+                  handleClosePanel();
+                }
+                triggerHaptic('impactLight');
+                triggerRestaurantModeWithOrigin(!isRestaurantMode);
+              }}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={isTamil ? 'உணவகம்' : 'Restaurant'}
+            >
+              <View style={styles.pillLeftContent}>
+                <Ionicons
+                  name={isRestaurantMode ? 'restaurant' : 'restaurant-outline'}
+                  size={13}
+                  color={isRestaurantMode ? '#FB923C' : (isDarkMode ? '#FFFFFF' : '#0F172A')}
+                  style={{ marginRight: 5 }}
+                />
+                <Text
+                  style={[
+                    styles.matchingPillText,
+                    {
+                      color: isRestaurantMode ? (isDarkMode ? '#FFF7ED' : '#9A3412') : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                      fontWeight: isRestaurantMode ? '800' : '600',
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {isTamil ? 'உணவகம்' : 'Restaurant'}
+                </Text>
+                {isRestaurantMode && (
+                  <View style={[styles.restaurantActiveDot, { backgroundColor: '#EA580C' }]} />
+                )}
+              </View>
+            </TouchableOpacity>
+          </View>
         </Animated.View>
 
-        {/* Live Order Tracking Dynamic Pill (shown when an order is active) */}
+        {/* Live Order Tracking Rounded Pill (shown when an order is active) */}
         {isOrderActive ? (
           <Animated.View
             style={[
@@ -1454,7 +1466,7 @@ export const LiquidGlassHeader = ({
                 styles.trackingCompactRow,
                 { opacity: compactOpacity },
               ]}
-              pointerEvents={isTrackingExpanded ? 'none' : 'auto'}
+              pointerEvents="auto"
             >
               {/* Subtle, minimal whole-pill breathing glow overlay */}
               <Animated.View
@@ -1475,13 +1487,22 @@ export const LiquidGlassHeader = ({
                 style={styles.trackingCompactTouchable}
                 onPress={handleToggleTrackingExpand}
                 activeOpacity={0.82}
+                accessibilityRole="button"
+                accessibilityLabel={isTamil ? 'ஆர்டர்கள் பட்டியல்' : 'Active orders'}
               >
                 <View style={styles.trackingCompactLeft}>
                   {/* Clean, minimal accent vehicle icon badge */}
                   <View style={styles.liveTrackingIconWrap}>
                     <View style={[styles.liveBeaconCore, { backgroundColor: '#10B981' }]}>
                       <Ionicons
-                        name={isCurrentGlobal ? 'cube' : 'bicycle'}
+                        name={
+                          currentActiveOrder?.isRestaurant ||
+                          String(currentActiveOrder?.orderType || '').toLowerCase() === 'restaurant'
+                            ? 'restaurant'
+                            : isCurrentGlobal
+                            ? 'cube'
+                            : 'bicycle'
+                        }
                         size={10}
                         color="#050906"
                       />
@@ -1515,21 +1536,39 @@ export const LiquidGlassHeader = ({
                 </View>
 
                 <Ionicons
-                  name="chevron-down"
+                  name={isTrackingExpanded ? 'chevron-up' : 'chevron-down'}
                   size={11}
                   color={isDarkMode ? '#34D399' : '#059669'}
                   style={{ marginLeft: 4, flexShrink: 0 }}
                 />
               </TouchableOpacity>
             </Animated.View>
+          </Animated.View>
+        ) : null}
 
-            {/* EXPANDED VIEW (Dynamic Island Card) */}
-            <Animated.View
+        {/* EXPANDED ORDER LIST POPUP MODAL (Native window hit-testing + smooth Android FlatList vertical scroll) */}
+        <Modal
+          visible={Boolean(isOrderActive && isTrackingExpanded)}
+          transparent={true}
+          animationType="fade"
+          statusBarTranslucent={true}
+          onRequestClose={handleCollapseTracking}
+        >
+          <View style={styles.trackingModalRoot}>
+            <Pressable
+              style={styles.trackingModalBackdrop}
+              onPress={handleCollapseTracking}
+            />
+            <View
               style={[
-                styles.trackingExpandedCard,
-                { opacity: expandedOpacity },
+                styles.trackingModalCard,
+                {
+                  top: Math.max(24, Math.min(trackingAnchorY, screenHeight - expandedPanelHeight - 24)),
+                  height: expandedPanelHeight,
+                  backgroundColor: isDarkMode ? '#08120B' : '#FFFFFF',
+                  borderColor: '#10B981',
+                },
               ]}
-              pointerEvents={isTrackingExpanded ? 'auto' : 'none'}
             >
               {/* Top Row: Badge & Collapse Button */}
               <View style={styles.expandedHeaderRow}>
@@ -1538,8 +1577,8 @@ export const LiquidGlassHeader = ({
                   <Text style={[styles.expandedBadgeText, { color: '#10B981' }]}>
                     {isMultiOrder
                       ? (isTamil
-                          ? `நேரலை கண்காணிப்பு • ${activeOrderNumber}/${activeOrdersCount} ஆர்டர்கள்`
-                          : `LIVE ORDER TRACKING • ${activeOrderNumber} OF ${activeOrdersCount} ORDERS`)
+                          ? `நேரலை கண்காணிப்பு • ${activeOrdersCount} ஆர்டர்கள்`
+                          : `LIVE ORDER TRACKING • ${activeOrdersCount} ORDERS`)
                       : `${isTamil ? 'நேரலை கண்காணிப்பு' : 'LIVE ORDER TRACKING'} • #${lastOrder?.orderId || lastOrder?.id || ''}`}
                   </Text>
                 </View>
@@ -1547,31 +1586,51 @@ export const LiquidGlassHeader = ({
                 <TouchableOpacity
                   style={styles.collapseBtn}
                   onPress={handleCollapseTracking}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 >
-                  <Ionicons name="chevron-up" size={17} color="#10B981" />
+                  <Ionicons name="chevron-up" size={18} color="#10B981" />
                 </TouchableOpacity>
               </View>
 
               {isMultiOrder ? (
-                <ScrollView
+                <FlatList
+                  data={activeOrdersList}
+                  keyExtractor={(ord, idx) => String(ord?.orderId || ord?.id || `ord_${idx}`)}
                   style={styles.multiOrdersScroll}
                   contentContainerStyle={styles.multiOrdersScrollContent}
+                  scrollEnabled={true}
                   nestedScrollEnabled={true}
-                  showsVerticalScrollIndicator={activeOrdersCount > 2}
+                  bounces={true}
+                  alwaysBounceVertical={true}
+                  overScrollMode="always"
+                  showsVerticalScrollIndicator={true}
                   keyboardShouldPersistTaps="handled"
-                >
-                  {activeOrdersList.map((ord, idx) => {
+                  removeClippedSubviews={false}
+                  renderItem={({ item: ord, index: idx }) => {
                     const ordId = ord?.orderId || ord?.id || `ORD-${idx}`;
-                    const ordShop = ord?.shopName || ord?.sellerName || ord?.storeName || ord?.items?.[0]?.shopName || (isTamil ? 'கடை' : 'Store');
-                    const itemCount = (ord?.items && Array.isArray(ord.items)) ? ord.items.length : (ord?.totalItems || 1);
+                    const ordShop =
+                      ord?.shopName ||
+                      ord?.sellerName ||
+                      ord?.storeName ||
+                      ord?.orderedShops?.[0]?.shopName ||
+                      ord?.items?.[0]?.shopName ||
+                      (isTamil ? 'கடை' : 'Store');
                     const totalAmount = ord?.total || ord?.totalAmount || ord?.grandTotal;
                     const isOrdGlobal = isOrderFromGlobalMode(ord);
+                    const isOrdRest = Boolean(
+                      ord?.isRestaurant ||
+                      String(ord?.orderType || '').toLowerCase() === 'restaurant' ||
+                      String(ord?.shopType || '').toLowerCase() === 'restaurant'
+                    );
                     const ordInfo = resolveOrderStatusInfo(ord?.status, isOrdGlobal);
+                    const itemsSummary = Array.isArray(ord?.items) && ord.items.length > 0
+                      ? ord.items
+                          .map(it => `${Math.max(1, Number(it?.qty || 1))}x ${it?.name || it?.itemName || 'Item'}`)
+                          .join(', ')
+                      : '';
 
                     return (
                       <TouchableOpacity
-                        key={ordId || idx}
                         style={[
                           styles.multiOrderCard,
                           {
@@ -1580,31 +1639,42 @@ export const LiquidGlassHeader = ({
                           },
                         ]}
                         activeOpacity={0.82}
+                        delayPressIn={60}
                         onPress={() => {
                           handleCollapseTracking();
                           if (onTrackOrder) {
-                            onTrackOrder(ordId);
+                            onTrackOrder(ord);
                           } else if (navigation) {
                             navigation.navigate('TrackOrderScreen', {
                               orderId: ordId,
+                              isRestaurant: isOrdRest,
                               order: typeof ord === 'object' && ord !== null ? ord : undefined,
                             });
                           }
                         }}
                       >
-                        {/* Store Icon */}
-                        <View style={[styles.multiStoreIconWrap, { backgroundColor: isDarkMode ? '#1E2D22' : '#E6F4EA' }]}>
+                        {/* Store / Restaurant Icon */}
+                        <View
+                          style={[
+                            styles.multiStoreIconWrap,
+                            {
+                              backgroundColor: isOrdRest
+                                ? (isDarkMode ? '#3B0918' : '#FFF7ED')
+                                : (isDarkMode ? '#1E2D22' : '#E6F4EA'),
+                            },
+                          ]}
+                        >
                           <Ionicons
-                            name={isOrdGlobal ? 'cube' : 'bicycle'}
+                            name={isOrdRest ? 'restaurant' : isOrdGlobal ? 'cube' : 'bicycle'}
                             size={14}
-                            color="#10B981"
+                            color={isOrdRest ? '#EA580C' : '#10B981'}
                           />
                         </View>
 
                         {/* Details */}
                         <View style={styles.multiOrderInfo}>
                           <View style={styles.multiOrderTopRow}>
-                            <Text style={[styles.multiStoreName, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]} numberOfLines={1}>
+                            <Text style={[styles.multiStoreName, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]} numberOfLines={2}>
                               {ordShop}
                             </Text>
                             {totalAmount ? (
@@ -1613,6 +1683,19 @@ export const LiquidGlassHeader = ({
                               </Text>
                             ) : null}
                           </View>
+
+                          {itemsSummary ? (
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                color: isDarkMode ? '#94A3B8' : '#475569',
+                                marginBottom: 3,
+                              }}
+                              numberOfLines={2}
+                            >
+                              {itemsSummary}
+                            </Text>
+                          ) : null}
 
                           <View style={styles.multiOrderBottomRow}>
                             <View style={styles.multiStatusBadge}>
@@ -1636,10 +1719,10 @@ export const LiquidGlassHeader = ({
                         </View>
                       </TouchableOpacity>
                     );
-                  })}
-                </ScrollView>
+                  }}
+                />
               ) : (
-                <React.Fragment>
+                <View style={{ flex: 1, justifyContent: 'space-between', marginTop: 6 }}>
                   {/* Middle Row: Large ETA & Store Info + Track Live CTA */}
                   <View style={styles.expandedHeroRow}>
                     <View style={{ flex: 1, minWidth: 0, paddingRight: 8 }}>
@@ -1656,11 +1739,17 @@ export const LiquidGlassHeader = ({
                       onPress={() => {
                         handleCollapseTracking();
                         const targetOrderId = lastOrder?.orderId || lastOrder?.id || (typeof lastOrder === 'string' ? lastOrder : '');
+                        const isOrdRest = Boolean(
+                          lastOrder?.isRestaurant ||
+                          String(lastOrder?.orderType || '').toLowerCase() === 'restaurant' ||
+                          String(lastOrder?.shopType || '').toLowerCase() === 'restaurant'
+                        );
                         if (onTrackOrder) {
-                          onTrackOrder(targetOrderId);
+                          onTrackOrder(typeof lastOrder === 'object' && lastOrder !== null ? lastOrder : targetOrderId);
                         } else if (navigation) {
                           navigation.navigate('TrackOrderScreen', {
                             orderId: targetOrderId,
+                            isRestaurant: isOrdRest,
                             order: typeof lastOrder === 'object' && lastOrder !== null ? lastOrder : undefined,
                           });
                         }
@@ -1734,11 +1823,11 @@ export const LiquidGlassHeader = ({
                       );
                     })}
                   </View>
-                </React.Fragment>
+                </View>
               )}
-            </Animated.View>
-          </Animated.View>
-        ) : null}
+            </View>
+          </View>
+        </Modal>
       </View>
 
       {/* EXPANDABLE DROP-DOWN CONTAINER */}
@@ -2177,7 +2266,7 @@ export const LiquidGlassHeader = ({
                   <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
                     {cartItemsArray.map(item => (
                       <View
-                        key={item.id}
+                        key={item.cartKey || item.id}
                         style={[
                           styles.cartItemRow,
                           {
@@ -2199,6 +2288,11 @@ export const LiquidGlassHeader = ({
                           <Text style={[styles.cartItemName, { color: theme.textWhite }]} numberOfLines={1}>
                             {item.name}
                           </Text>
+                          {Boolean(item.selectedVariant || item.displaySize || item.variant) && (
+                            <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600', marginTop: 1 }} numberOfLines={1}>
+                              {item.selectedVariant || item.displaySize || item.variant}
+                            </Text>
+                          )}
                           <Text style={styles.cartItemShop} numberOfLines={1}>
                             {item.shopName || 'Local Shop'}
                           </Text>
@@ -2212,7 +2306,7 @@ export const LiquidGlassHeader = ({
                           <TouchableOpacity
                             style={[styles.qtyBtn, { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.08)' : '#E2E8F0' }]}
                             onPress={() => {
-                              if (onUpdateCartQty) onUpdateCartQty(item.id, 'remove');
+                              if (onUpdateCartQty) onUpdateCartQty(item.cartKey || item.id, 'remove');
                             }}
                             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                             activeOpacity={0.7}
@@ -2225,7 +2319,7 @@ export const LiquidGlassHeader = ({
                           <TouchableOpacity
                             style={[styles.qtyBtn, { backgroundColor: theme.neonGreen }]}
                             onPress={() => {
-                              if (onUpdateCartQty) onUpdateCartQty(item.id, 'add');
+                              if (onUpdateCartQty) onUpdateCartQty(item.cartKey || item.id, 'add');
                             }}
                             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                             activeOpacity={0.7}
@@ -2283,6 +2377,8 @@ export const LiquidGlassHeader = ({
                         if (onSortChange) onSortChange('popular');
                         if (onSelectType) onSelectType('all');
                         if (onSelectPriceRange) onSelectPriceRange('all');
+                        if (onSelectSize) onSelectSize('all');
+                        if (onSelectVariant) onSelectVariant('all');
                       }}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       activeOpacity={0.7}
@@ -2298,13 +2394,27 @@ export const LiquidGlassHeader = ({
                 </View>
               </View>
 
-              {/* Sub-tabs: Categories | Sort | Type | Price */}
-              <View style={[styles.filterSubTabsRow, { backgroundColor: isDarkMode ? '#132018' : '#F1F5F9' }]}>
+              {/* Sub-tabs: Categories | Price | Size | Variant | Sort */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flexGrow: 0, marginBottom: 8 }}
+                contentContainerStyle={[
+                  styles.filterSubTabsRow,
+                  { backgroundColor: isDarkMode ? '#132018' : '#F1F5F9', marginBottom: 0, paddingHorizontal: 4 },
+                ]}
+              >
                 {[
                   { key: 'categories', label: isTamil ? 'பிரிவுகள்' : 'Categories', icon: 'grid-outline', active: !!selectedCategory },
+                  { key: 'price', label: isTamil ? 'விலை' : 'Price', icon: 'cash-outline', active: priceRange && priceRange !== 'all' },
+                  ...(availableSizes.length > 0
+                    ? [{ key: 'size', label: isTamil ? 'அளவு' : 'Size', icon: 'resize-outline', active: selectedSize && selectedSize !== 'all' }]
+                    : []),
+                  ...(availableVariants.length > 0
+                    ? [{ key: 'variant', label: isTamil ? 'வகைகள்' : 'Variants', icon: 'layers-outline', active: selectedVariant && selectedVariant !== 'all' }]
+                    : []),
                   { key: 'sort', label: isTamil ? 'வரிசை' : 'Sort', icon: 'swap-vertical', active: sortBy && sortBy !== 'popular' },
                   { key: 'type', label: isTamil ? 'வகை' : 'Type', icon: 'leaf-outline', active: selectedType && selectedType !== 'all' },
-                  { key: 'price', label: isTamil ? 'விலை' : 'Price', icon: 'cash-outline', active: priceRange && priceRange !== 'all' },
                 ].map(tab => {
                   const isTabActive = categoriesTab === tab.key;
                   return (
@@ -2312,6 +2422,7 @@ export const LiquidGlassHeader = ({
                       key={tab.key}
                       style={[
                         styles.filterSubTabBtn,
+                        { paddingHorizontal: 10 },
                         isTabActive && [
                           styles.filterSubTabBtnActive,
                           { backgroundColor: isDarkMode ? 'rgba(34, 197, 94, 0.2)' : '#DCFCE7' },
@@ -2340,7 +2451,7 @@ export const LiquidGlassHeader = ({
                     </TouchableOpacity>
                   );
                 })}
-              </View>
+              </ScrollView>
 
               {categoriesTab === 'categories' && activeCategoryParent && (
                 <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2, paddingVertical: 7 }}>
@@ -2381,6 +2492,9 @@ export const LiquidGlassHeader = ({
                           ],
                         ]}
                         onPress={() => {
+                          if (isRestaurantMode && onToggleRestaurantMode) {
+                            triggerRestaurantModeWithOrigin(false);
+                          }
                           if (onSelectCategory) onSelectCategory(null);
                           handleClosePanel();
                         }}
@@ -2391,6 +2505,11 @@ export const LiquidGlassHeader = ({
                           <Text style={[styles.categoryCardName, { color: theme.textWhite }]} numberOfLines={1}>
                             {isTamil ? 'அனைத்தும்' : 'All Categories'}
                           </Text>
+                          {totalProductCount > 0 && (
+                            <Text style={{ fontSize: 10, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                              {totalProductCount} {isTamil ? 'பொருட்கள்' : (totalProductCount === 1 ? 'item' : 'items')}
+                            </Text>
+                          )}
                         </View>
                         <View
                           style={[
@@ -2409,11 +2528,8 @@ export const LiquidGlassHeader = ({
                     )}
 
                     {!activeCategoryParent && categoriesLoading && (
-                      <View style={{ width: '100%', alignItems: 'center', paddingVertical: 20 }}>
-                        <ActivityIndicator color={theme.neonGreen} />
-                        <Text style={{ color: isDarkMode ? '#94A3B8' : '#64748B', fontSize: 12, marginTop: 8 }}>
-                          {isTamil ? 'பிரிவுகள் ஏற்றப்படுகின்றன…' : 'Loading categories…'}
-                        </Text>
+                      <View style={{ width: '100%', paddingVertical: 6 }}>
+                        <CategoryGridSkeleton isDarkMode={isDarkMode} count={6} />
                       </View>
                     )}
 
@@ -2453,8 +2569,8 @@ export const LiquidGlassHeader = ({
                           },
                         ]}
                         onPress={() => {
-                          if (onToggleRestaurantMode) onToggleRestaurantMode(true);
                           handleClosePanel();
+                          triggerRestaurantModeWithOrigin(true);
                         }}
                         accessibilityRole="button"
                         accessibilityLabel={isTamil ? 'உணவகம் (Foods)' : 'Restaurant Foods'}
@@ -2516,6 +2632,11 @@ export const LiquidGlassHeader = ({
                             <Text style={[styles.categoryCardName, { color: theme.textWhite }]} numberOfLines={1}>
                               {displayName}
                             </Text>
+                            {Number(category.productCount) > 0 && (
+                              <Text style={{ fontSize: 10, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                                {category.productCount} {isTamil ? 'பொருட்கள்' : (Number(category.productCount) === 1 ? 'item' : 'items')}
+                              </Text>
+                            )}
                           </View>
                           {isSelected ? (
                             <View style={[styles.iosCheckboxSm, { borderColor: '#10B981', backgroundColor: '#10B981' }]}>
@@ -2529,11 +2650,8 @@ export const LiquidGlassHeader = ({
                     })}
 
                     {activeCategoryParent && subcategoriesLoading && (
-                      <View style={{ width: '100%', alignItems: 'center', paddingVertical: 20 }}>
-                        <ActivityIndicator color={theme.neonGreen} />
-                        <Text style={{ color: isDarkMode ? '#94A3B8' : '#64748B', fontSize: 12, marginTop: 8 }}>
-                          {isTamil ? 'துணைப் பிரிவுகள் ஏற்றப்படுகின்றன…' : 'Loading subcategories…'}
-                        </Text>
+                      <View style={{ width: '100%', paddingVertical: 6 }}>
+                        <CategoryGridSkeleton isDarkMode={isDarkMode} count={4} />
                       </View>
                     )}
 
@@ -2591,6 +2709,11 @@ export const LiquidGlassHeader = ({
                           <Text style={[styles.categoryCardName, { color: theme.textWhite }]} numberOfLines={1}>
                             {isTamil ? `அனைத்து ${activeCategoryParent.nameTa || activeCategoryParent.name}` : `All ${activeCategoryParent.name}`}
                           </Text>
+                          {Number(activeCategoryParent.productCount) > 0 && (
+                            <Text style={{ fontSize: 10, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                              {activeCategoryParent.productCount} {isTamil ? 'பொருட்கள்' : (Number(activeCategoryParent.productCount) === 1 ? 'item' : 'items')}
+                            </Text>
+                          )}
                         </View>
                         <View
                           style={[
@@ -2655,6 +2778,11 @@ export const LiquidGlassHeader = ({
                             <Text style={[styles.categoryCardName, { color: theme.textWhite }]} numberOfLines={1}>
                               {displayName}
                             </Text>
+                            {Number(subcategory.productCount) > 0 && (
+                              <Text style={{ fontSize: 10, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                                {subcategory.productCount} {isTamil ? 'பொருட்கள்' : (Number(subcategory.productCount) === 1 ? 'item' : 'items')}
+                              </Text>
+                            )}
                           </View>
                           <View
                             style={[
@@ -2683,7 +2811,6 @@ export const LiquidGlassHeader = ({
                     { key: 'popular', label: 'Popular & Recommended', labelTa: 'பிரபலமானவை', icon: 'flame-outline' },
                     { key: 'price_asc', label: 'Price: Low to High', labelTa: 'விலை: குறைவிலிருந்து அதிகம்', icon: 'trending-up-outline' },
                     { key: 'price_desc', label: 'Price: High to Low', labelTa: 'விலை: அதிகத்திலிருந்து குறைவு', icon: 'trending-down-outline' },
-                    { key: 'rating', label: 'Customer Rating (4★+)', labelTa: 'வாடிக்கையாளர் மதிப்பீடு', icon: 'star-outline' },
                   ].map(opt => {
                     const isOptSelected = sortBy === opt.key;
                     return (
@@ -2760,15 +2887,15 @@ export const LiquidGlassHeader = ({
                           },
                         ]}
                         onPress={() => {
+                          handleClosePanel();
                           if (opt.key === 'restaurant') {
-                            if (onToggleRestaurantMode) onToggleRestaurantMode(true);
+                            triggerRestaurantModeWithOrigin(true);
                           } else {
-                            if (isRestaurantMode && onToggleRestaurantMode) {
-                              onToggleRestaurantMode(false);
+                            if (isRestaurantMode) {
+                              triggerRestaurantModeWithOrigin(false);
                             }
                             if (onSelectType) onSelectType(opt.key);
                           }
-                          handleClosePanel();
                         }}
                         activeOpacity={0.75}
                       >
@@ -2805,9 +2932,10 @@ export const LiquidGlassHeader = ({
                 <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 10 }}>
                   {[
                     { key: 'all', label: 'All Price Ranges', labelTa: 'அனைத்து விலைகள்', icon: 'cash-outline' },
-                    { key: 'under_50', label: 'Under ₹50 (Daily Essentials)', labelTa: '₹50 க்குள் (அத்தியாவசியங்கள்)', icon: 'wallet-outline' },
-                    { key: '50_150', label: '₹50 to ₹150 (Popular Picks)', labelTa: '₹50 முதல் ₹150 வரை', icon: 'cart-outline' },
-                    { key: 'above_150', label: '₹150 & Above (Exotics & Packs)', labelTa: '₹150 மற்றும் அதற்கு மேல்', icon: 'ribbon-outline' },
+                    { key: 'under_50', label: 'Under ₹50', labelTa: '₹50 க்குள்', icon: 'wallet-outline' },
+                    { key: '50_150', label: '₹50 to ₹150', labelTa: '₹50 முதல் ₹150 வரை', icon: 'cart-outline' },
+                    { key: '150_500', label: '₹150 to ₹500', labelTa: '₹150 முதல் ₹500 வரை', icon: 'pricetag-outline' },
+                    { key: 'above_500', label: '₹500 & Above', labelTa: '₹500 மற்றும் அதற்கு மேல்', icon: 'ribbon-outline' },
                   ].map(opt => {
                     const isOptSelected = priceRange === opt.key;
                     return (
@@ -2834,6 +2962,118 @@ export const LiquidGlassHeader = ({
                           <Ionicons name={opt.icon} size={18} color={isOptSelected ? '#10B981' : '#9CA3AF'} />
                           <Text style={[styles.filterOptionText, { color: isOptSelected ? '#10B981' : theme.textWhite }]}>
                             {isTamil ? opt.labelTa : opt.label}
+                          </Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.iosRadioOuter,
+                            {
+                              borderColor: isOptSelected
+                                ? '#10B981'
+                                : (isDarkMode ? 'rgba(148, 163, 184, 0.45)' : '#CBD5E1'),
+                              backgroundColor: isOptSelected
+                                ? '#10B981'
+                                : (isDarkMode ? 'rgba(255, 255, 255, 0.03)' : '#FFFFFF'),
+                            },
+                            isOptSelected && styles.iosRadioOuterActive,
+                          ]}
+                        >
+                          {isOptSelected && <View style={styles.iosRadioInnerDot} />}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
+
+              {/* SUBTAB 5: SIZE FILTER (Actual POS Sizes) */}
+              {categoriesTab === 'size' && (
+                <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 10 }}>
+                  {[
+                    { label: 'All Sizes', value: 'all', count: null },
+                    ...availableSizes.map(s => ({ label: s.label, value: s.label, count: s.count })),
+                  ].map(opt => {
+                    const isOptSelected = (selectedSize || 'all') === opt.value;
+                    return (
+                      <TouchableOpacity
+                        key={opt.value}
+                        style={[
+                          styles.filterOptionRow,
+                          {
+                            borderBottomColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)',
+                          },
+                          isOptSelected && {
+                            backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.12)' : '#DCFCE7',
+                            borderRadius: 12,
+                            borderBottomColor: 'transparent',
+                          },
+                        ]}
+                        onPress={() => {
+                          if (onSelectSize) onSelectSize(opt.value);
+                          handleClosePanel();
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          <Ionicons name="resize-outline" size={18} color={isOptSelected ? '#10B981' : '#9CA3AF'} />
+                          <Text style={[styles.filterOptionText, { color: isOptSelected ? '#10B981' : theme.textWhite }]}>
+                            {opt.label}{opt.count != null ? ` (${opt.count})` : ''}
+                          </Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.iosRadioOuter,
+                            {
+                              borderColor: isOptSelected
+                                ? '#10B981'
+                                : (isDarkMode ? 'rgba(148, 163, 184, 0.45)' : '#CBD5E1'),
+                              backgroundColor: isOptSelected
+                                ? '#10B981'
+                                : (isDarkMode ? 'rgba(255, 255, 255, 0.03)' : '#FFFFFF'),
+                            },
+                            isOptSelected && styles.iosRadioOuterActive,
+                          ]}
+                        >
+                          {isOptSelected && <View style={styles.iosRadioInnerDot} />}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
+
+              {/* SUBTAB 6: VARIANT FILTER (Actual POS Variants) */}
+              {categoriesTab === 'variant' && (
+                <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 10 }}>
+                  {[
+                    { label: 'All Variants', value: 'all', count: null },
+                    ...availableVariants.map(v => ({ label: v.label, value: v.label, count: v.count })),
+                  ].map(opt => {
+                    const isOptSelected = (selectedVariant || 'all') === opt.value;
+                    return (
+                      <TouchableOpacity
+                        key={opt.value}
+                        style={[
+                          styles.filterOptionRow,
+                          {
+                            borderBottomColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)',
+                          },
+                          isOptSelected && {
+                            backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.12)' : '#DCFCE7',
+                            borderRadius: 12,
+                            borderBottomColor: 'transparent',
+                          },
+                        ]}
+                        onPress={() => {
+                          if (onSelectVariant) onSelectVariant(opt.value);
+                          handleClosePanel();
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          <Ionicons name="layers-outline" size={18} color={isOptSelected ? '#10B981' : '#9CA3AF'} />
+                          <Text style={[styles.filterOptionText, { color: isOptSelected ? '#10B981' : theme.textWhite }]}>
+                            {opt.label}{opt.count != null ? ` (${opt.count})` : ''}
                           </Text>
                         </View>
                         <View
@@ -2916,11 +3156,10 @@ export const LiquidGlassHeader = ({
           </View>
 
           {/* Checkout Body */}
-          <ScrollView
+          <KeyboardAwareScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.checkoutModalScrollContent}
             showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
           >
             {/* Delivery Address Box */}
             <View
@@ -2974,14 +3213,14 @@ export const LiquidGlassHeader = ({
                   }}
                 >
                   <Text style={{ fontSize: 10.5, fontWeight: '800', color: theme.neonGreen }}>
-                    {userAddress?.tag || 'Home'}
+                    {userAddress?.customLabel || userAddress?.tag || 'Home'}
                   </Text>
                 </View>
-                {userAddress?.receiverName && (
+                {userAddress?.receiverName ? (
                   <Text style={{ fontSize: 12, fontWeight: '600', color: isDarkMode ? '#E2E8F0' : '#1E293B' }}>
-                    {userAddress.receiverName} • {userAddress.receiverPhone || '9442461428'}
+                    {userAddress.receiverName}{userAddress.receiverPhone ? ` • ${userAddress.receiverPhone}` : ''}
                   </Text>
-                )}
+                ) : null}
               </View>
 
               <Text style={[styles.checkoutCardText, { color: theme.textWhite }]} numberOfLines={2}>
@@ -3099,26 +3338,36 @@ export const LiquidGlassHeader = ({
               </Text>
               {[
                 {
-                  key: 'UPI',
-                  icon: 'qr-code-outline',
-                  title: isTamil ? 'UPI (உடனடி கட்டணம்)' : 'UPI (Google Pay, PhonePe, Paytm)',
-                  sub: isTamil ? 'GPay, PhonePe, Paytm, BHIM மூலம் உடனடியாக செலுத்தவும்' : 'Instant zero-fee payment via any UPI app',
-                  badge: 'INSTANT',
-                },
-                {
                   key: 'COD',
                   icon: 'cash-outline',
                   title: isTamil ? 'பொருளை பெற்ற பின் ரொக்கம் (COD)' : 'Cash on Delivery (COD)',
-                  sub: isTamil ? 'வீட்டு வாசலில் ரொக்கம் அல்லது UPI QR மூலம் செலுத்தலாம்' : 'Pay cash or scan UPI QR at your doorstep',
+                  sub: isTamil ? 'வீட்டு வாசலில் ரொக்கம் செலுத்தலாம்' : 'Pay cash cleanly upon receiving your order',
+                  available: true,
                 },
                 {
-                  key: 'Card',
-                  icon: 'card-outline',
-                  title: isTamil ? 'கிரெடிட் / டெபிட் கார்டு' : 'Credit / Debit Card',
-                  sub: isTamil ? 'Visa, MasterCard, RuPay மற்றும் நெட் பேங்கிங்' : 'Visa, MasterCard, RuPay & NetBanking',
+                  key: 'UPI',
+                  icon: 'qr-code-outline',
+                  title: 'UPI',
+                  sub: isTamil ? 'விரைவில் வருகிறது' : 'Google Pay, PhonePe, Paytm',
+                  available: false,
                 },
-              ].map((pmObj, idx) => {
-                const isSelected = checkoutPaymentMethod === pmObj.key;
+                {
+                  key: 'CreditCard',
+                  icon: 'card-outline',
+                  title: isTamil ? 'கிரெடிட் கார்டு' : 'Credit Card',
+                  sub: isTamil ? 'விரைவில் வருகிறது' : 'Visa, MasterCard, RuPay',
+                  available: false,
+                },
+                {
+                  key: 'DebitCard',
+                  icon: 'card-outline',
+                  title: isTamil ? 'டெபிட் கார்டு' : 'Debit Card',
+                  sub: isTamil ? 'விரைவில் வருகிறது' : 'All major bank debit cards',
+                  available: false,
+                },
+              ].map((pmObj, idx, list) => {
+                const isSelected = pmObj.available && checkoutPaymentMethod === pmObj.key;
+                const isDisabled = !pmObj.available;
                 return (
                   <TouchableOpacity
                     key={pmObj.key}
@@ -3129,7 +3378,8 @@ export const LiquidGlassHeader = ({
                         borderColor: isSelected
                           ? '#10B981'
                           : (isDarkMode ? 'rgba(255,255,255,0.08)' : '#E2E8F0'),
-                        marginBottom: idx === 2 ? 0 : 8,
+                        marginBottom: idx === list.length - 1 ? 0 : 8,
+                        opacity: isDisabled ? 0.62 : 1,
                       },
                       isSelected && [
                         styles.pmOptionActive,
@@ -3139,19 +3389,24 @@ export const LiquidGlassHeader = ({
                         },
                       ],
                     ]}
-                    onPress={() => setCheckoutPaymentMethod(pmObj.key)}
+                    onPress={() => {
+                      if (pmObj.available) {
+                        setCheckoutPaymentMethod(pmObj.key);
+                      }
+                    }}
+                    disabled={isDisabled}
                     activeOpacity={0.78}
                     accessibilityRole="radio"
-                    accessibilityState={{ checked: isSelected }}
+                    accessibilityState={{ checked: isSelected, disabled: isDisabled }}
                   >
-                    {/* iOS Native Radio Control */}
+                    {/* Radio Control */}
                     <View
                       style={[
                         styles.iosRadioOuter,
                         {
                           borderColor: isSelected
                             ? '#10B981'
-                            : (isDarkMode ? 'rgba(148, 163, 184, 0.45)' : '#CBD5E1'),
+                            : (isDarkMode ? 'rgba(148, 163, 184, 0.35)' : '#CBD5E1'),
                           backgroundColor: isSelected
                             ? '#10B981'
                             : (isDarkMode ? 'rgba(255, 255, 255, 0.03)' : '#FFFFFF'),
@@ -3180,9 +3435,9 @@ export const LiquidGlassHeader = ({
                       />
                     </View>
 
-                    {/* Method Title & Subtitle */}
+                    {/* Method Title & Coming Soon Badge */}
                     <View style={{ flex: 1 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <Text
                           style={[
                             styles.pmOptionText,
@@ -3194,15 +3449,23 @@ export const LiquidGlassHeader = ({
                         >
                           {pmObj.title}
                         </Text>
-                        {pmObj.badge && (
+                        {isDisabled && (
                           <View
-                            style={[
-                              styles.instantTag,
-                              { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.2)' : '#D1FAE5' },
-                            ]}
+                            style={{
+                              backgroundColor: isDarkMode ? 'rgba(148, 163, 184, 0.16)' : '#E2E8F0',
+                              paddingHorizontal: 8,
+                              paddingVertical: 3,
+                              borderRadius: 999,
+                            }}
                           >
-                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#10B981', letterSpacing: 0.3 }}>
-                              {pmObj.badge}
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: '700',
+                                color: isDarkMode ? '#CBD5E1' : '#475569',
+                              }}
+                            >
+                              {isTamil ? 'விரைவில்' : 'Coming Soon'}
                             </Text>
                           </View>
                         )}
@@ -3222,47 +3485,6 @@ export const LiquidGlassHeader = ({
               })}
             </View>
 
-            {/* Coupon Box */}
-            <View
-              style={[
-                styles.checkoutSectionCard,
-                {
-                  backgroundColor: isDarkMode ? '#132018' : '#FFFFFF',
-                  borderColor: theme.glassBorder,
-                },
-              ]}
-            >
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <TextInput
-                  style={[
-                    styles.couponInput,
-                    {
-                      color: theme.textWhite,
-                      backgroundColor: isDarkMode ? '#0E1710' : '#F1F5F9',
-                      borderColor: theme.glassBorder,
-                    },
-                  ]}
-                  placeholder="Coupon (e.g. KADAI50)"
-                  placeholderTextColor="#94A3B8"
-                  value={couponCode}
-                  onChangeText={setCouponCode}
-                  autoCapitalize="characters"
-                />
-                <TouchableOpacity
-                  style={[styles.applyCouponBtn, { backgroundColor: theme.neonGreen }]}
-                  onPress={handleApplyCoupon}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.applyCouponBtnText}>Apply</Text>
-                </TouchableOpacity>
-              </View>
-              {couponMsg ? (
-                <Text style={[styles.couponMsg, { color: appliedDiscount > 0 ? theme.neonGreen : '#EF4444' }]}>
-                  {couponMsg}
-                </Text>
-              ) : null}
-            </View>
-
             {/* Bill Summary */}
             <View
               style={[
@@ -3280,22 +3502,6 @@ export const LiquidGlassHeader = ({
                 <Text style={{ color: '#94A3B8', fontSize: 13.5 }}>Items Total</Text>
                 <Text style={{ color: theme.textWhite, fontSize: 13.5, fontWeight: '600' }}>₹{cartTotal}</Text>
               </View>
-              <View style={styles.billRow}>
-                <Text style={{ color: '#94A3B8', fontSize: 13.5 }}>Delivery Fee</Text>
-                <Text style={{ color: theme.neonGreen, fontSize: 13.5, fontWeight: '700' }}>
-                  {deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}
-                </Text>
-              </View>
-              <View style={styles.billRow}>
-                <Text style={{ color: '#94A3B8', fontSize: 13.5 }}>Platform Fee</Text>
-                <Text style={{ color: theme.textWhite, fontSize: 13.5 }}>₹{platformFee}</Text>
-              </View>
-              {appliedDiscount > 0 && (
-                <View style={styles.billRow}>
-                  <Text style={{ color: '#EF4444', fontSize: 13.5, fontWeight: '600' }}>Coupon Discount</Text>
-                  <Text style={{ color: '#EF4444', fontSize: 13.5, fontWeight: '700' }}>-₹{appliedDiscount}</Text>
-                </View>
-              )}
               <View style={[styles.billRow, { borderTopWidth: 1, borderTopColor: isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)', paddingTop: 10, marginTop: 6 }]}>
                 <Text style={{ color: theme.textWhite, fontSize: 16, fontWeight: '800' }}>
                   {isTamil ? 'மொத்தம் செலுத்த வேண்டியது' : 'To Pay'}
@@ -3305,7 +3511,7 @@ export const LiquidGlassHeader = ({
                 </Text>
               </View>
             </View>
-          </ScrollView>
+          </KeyboardAwareScrollView>
 
           {/* STICKY BOTTOM ACTION BAR - 100% VISIBLE, SAFE BOTTOM INSET, NEVER CROPPED */}
           <View
@@ -3364,8 +3570,8 @@ export const LiquidGlassHeader = ({
               initialStep={locationFlowStep}
               onClose={() => setIsLocationFlowOpen(false)}
               activeLocation={userAddress}
-              onSelectLocation={newLoc => {
-                if (onUpdateLocation) onUpdateLocation(newLoc);
+              onSelectLocation={(newLoc, opts) => {
+                if (onUpdateLocation) onUpdateLocation(newLoc, opts);
               }}
               userId={userId}
               language={language}
@@ -3383,11 +3589,11 @@ export const LiquidGlassHeader = ({
           initialStep={locationFlowStep}
           onClose={() => setIsLocationFlowOpen(false)}
           activeLocation={userAddress}
-          onSelectLocation={newLoc => {
+          onSelectLocation={(newLoc, opts) => {
             if (activePanel === 'location') {
               handleClosePanel();
             }
-            if (onUpdateLocation) onUpdateLocation(newLoc);
+            if (onUpdateLocation) onUpdateLocation(newLoc, opts);
           }}
           userId={userId}
           language={language}
@@ -3682,12 +3888,34 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     marginHorizontal: -2,
   },
+  trackingModalRoot: {
+    flex: 1,
+  },
+  trackingModalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.28)',
+  },
+  trackingModalCard: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    borderRadius: 20,
+    borderWidth: 1.4,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 16,
+    elevation: 18,
+    overflow: 'hidden',
+  },
   multiOrdersScroll: {
     flex: 1,
     marginTop: 8,
   },
   multiOrdersScrollContent: {
-    paddingBottom: 4,
+    paddingBottom: 6,
     gap: 8,
   },
   multiOrderCard: {
@@ -4192,31 +4420,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '500',
     marginTop: 2,
-  },
-  couponInput: {
-    flex: 1,
-    height: 38,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.15)',
-    paddingHorizontal: 10,
-    fontSize: 12,
-  },
-  applyCouponBtn: {
-    paddingHorizontal: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  applyCouponBtnText: {
-    color: '#050906',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  couponMsg: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 6,
   },
   billRow: {
     flexDirection: 'row',

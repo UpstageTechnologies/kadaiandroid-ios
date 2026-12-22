@@ -11,19 +11,29 @@ import {
   Dimensions,
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
+  Keyboard,
+  Linking,
 } from 'react-native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import Svg, { Circle, Path, G, Rect } from 'react-native-svg';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { InlineListSkeleton } from '../ui/Skeleton';
+import { KeyboardAwareScrollView } from '../ui/KeyboardAwareScrollView';
 import {
   calculateDistance,
   getSellerCoordinates,
   reverseGeocodeLocation,
+  searchAddressSuggestions,
   detectUserLocation,
   fetchUserSavedAddresses,
   saveActiveLocation,
+  saveInitialUserLocation,
+  saveSavedDeliveryAddress,
+  setDefaultSavedAddress,
   deleteSavedAddress,
+  isValidConfirmedLocation,
+  isAddressComplete,
+  normalizeAddressTag,
   DEFAULT_USER_LOCATION,
   CITY_COORDINATES,
   CITY_POPULAR_AREAS,
@@ -127,35 +137,80 @@ export function DeliveryLocationFlowModal({
   language = 'en',
   isDarkMode = true,
   overlayMode = false,
+  isMandatory = false,
 }) {
   const insets = useSafeAreaInsets();
   const isTamil = language === 'ta';
 
+  const handleSafeClose = () => {
+    if (isMandatory && !isValidConfirmedLocation(activeLocation)) {
+      Alert.alert(
+        isTamil ? 'முகவரி தேவை' : 'Delivery Location Required',
+        isTamil
+          ? 'அருகிலுள்ள கடைகளைப் பார்க்க முதலில் உங்கள் டெலிவரி முகவரியை உறுதிப்படுத்தவும்.'
+          : 'Please detect via GPS, search an area, pick on map, or choose a saved address to continue shopping.'
+      );
+      return;
+    }
+    if (onClose) onClose();
+  };
+
   // Step state: 'select' | 'add_details' | 'map'
   const [currentStep, setCurrentStep] = useState(initialStep || 'select');
+  const openedMapFromFormRef = useRef(false);
+  const wasVisibleRef = useRef(false);
 
   // Currently resolved location for editing or pin dropping
-  const [editingLocation, setEditingLocation] = useState(
-    activeLocation || DEFAULT_USER_LOCATION
-  );
+  const [editingLocation, setEditingLocation] = useState(activeLocation || null);
 
-  // Sync initial step & location when modal opens
+  // Reset modal tracking when closed
   useEffect(() => {
-    if (visible) {
-      setCurrentStep(initialStep || 'select');
-      setEditingLocation(activeLocation || DEFAULT_USER_LOCATION);
+    if (!visible) {
+      wasVisibleRef.current = false;
     }
-  }, [visible, initialStep, activeLocation]);
+  }, [visible]);
 
   // ------------------------------------------
-  // STEP 1 STATE: SELECT LOCATION
+  // STEP 1 STATE: SELECT LOCATION + BLINKIT SEARCH
   // ------------------------------------------
   const [searchQuery, setSearchQuery] = useState('');
+  const [placeSuggestions, setPlaceSuggestions] = useState([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [savedAddresses, setSavedAddresses] = useState([]);
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [isDetectingGps, setIsDetectingGps] = useState(false);
+  const [gpsError, setGpsError] = useState(null);
 
-  // Load real saved addresses from Firebase
+  // Debounced Blinkit-style online place & pincode search
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setPlaceSuggestions([]);
+      setSearchingPlaces(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingPlaces(true);
+    const timer = setTimeout(async () => {
+      try {
+        const list = await searchAddressSuggestions(q);
+        if (!cancelled) {
+          setPlaceSuggestions(Array.isArray(list) ? list : []);
+        }
+      } catch (e) {
+        if (!cancelled) setPlaceSuggestions([]);
+      } finally {
+        if (!cancelled) setSearchingPlaces(false);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
+  // Load saved addresses (local AsyncStorage for guests, Firestore + local cache for signed-in users)
   useEffect(() => {
     if (!visible) return;
     let isMounted = true;
@@ -169,7 +224,7 @@ export function DeliveryLocationFlowModal({
         }
       })
       .catch(err => {
-        console.log('Error loading saved addresses from Firebase:', err);
+        console.log('Error loading saved addresses:', err);
         if (isMounted) setLoadingSaved(false);
       });
 
@@ -178,43 +233,131 @@ export function DeliveryLocationFlowModal({
     };
   }, [visible, userId]);
 
-  // Handle GPS detection
+  const populateFormFromLocation = loc => {
+    const dNo = loc.doorNumber || loc.completeAddress || '';
+    setCompleteAddress(dNo);
+    setStreetName(loc.street || '');
+    setAreaName(loc.area || '');
+    setSubLocality(loc.subLocality || '');
+    setCityName(loc.city || '');
+    setDistrictName(loc.district || '');
+    setStateName(loc.state || '');
+    setPincodeVal(loc.pincode || '');
+    setCountryName(loc.country || 'India');
+    if (loc.lat && loc.lon) {
+      const nLat = Number(loc.lat);
+      const nLon = Number(loc.lon);
+      const link = `https://www.google.com/maps?q=${nLat},${nLon}`;
+      setHasPin(true);
+      setPinCoords({ lat: nLat, lon: nLon });
+      setGoogleMapsLink(link);
+      previousPinStateRef.current = { hasPin: true, pinCoords: { lat: nLat, lon: nLon }, googleMapsLink: link };
+      setMapRegion(prev => ({ ...prev, latitude: nLat, longitude: nLon }));
+      setCurrentMapPinCoords({ latitude: nLat, longitude: nLon });
+    }
+    setEditingLocation(loc);
+  };
+
+  // Handle GPS detection -> Save coordinates + reverse-geocoded address directly and return to dashboard (no Add Address form)
   const handleUseCurrentLocation = async () => {
     triggerHaptic('medium');
+    setGpsError(null);
     setIsDetectingGps(true);
     try {
-      const detected = await detectUserLocation();
-      setIsDetectingGps(false);
-      if (detected) {
-        const resolved = normalizeAddressPayload(detected);
-        await saveActiveLocation(userId, resolved);
-        if (onSelectLocation) onSelectLocation(resolved);
-        onClose();
+      const result = await detectUserLocation();
+      if (result?.success && result.location) {
+        const resolved = normalizeAddressPayload({
+          ...result.location,
+          locationSource: 'gps',
+          hasPin: true,
+          isConfirmed: true,
+        });
+        const isInitialSetup = isMandatory || !isValidConfirmedLocation(activeLocation);
+        const savedLocation = isInitialSetup
+          ? await saveInitialUserLocation(userId, {
+              ...resolved,
+              locationSource: 'gps',
+              hasPin: true,
+              isConfirmed: true,
+            })
+          : await saveActiveLocation(
+              userId,
+              {
+                ...resolved,
+                locationSource: 'gps',
+                hasPin: true,
+                isConfirmed: true,
+              },
+              { addToSavedList: false, updateCustomerAddress: false },
+            );
+        setIsDetectingGps(false);
+        if (onSelectLocation) {
+          await onSelectLocation(savedLocation, { skipPersist: true });
+        }
+        if (onClose) onClose();
+      } else {
+        setIsDetectingGps(false);
+        const msg =
+          result?.errorMessage ||
+          (isTamil
+            ? 'இருப்பிடத்தைக் கண்டறிய முடியவில்லை. தயவுசெய்து மீண்டும் முயற்சிக்கவும் அல்லது கைமுறையாகத் தேடவும்.'
+            : 'Could not detect GPS location. Retry, turn on GPS, or search your address manually.');
+        setGpsError(msg);
+        Alert.alert(
+          isTamil ? 'GPS இருப்பிடம் கிடைக்கவில்லை' : 'GPS Location Unavailable',
+          msg,
+          [
+            { text: isTamil ? 'மீண்டும் முயற்சி' : 'Retry', onPress: () => handleUseCurrentLocation() },
+            ...(result?.errorCode === 'PERMISSION_DENIED'
+              ? [{ text: isTamil ? 'அமைப்புகள்' : 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) }]
+              : []),
+            {
+              text: isTamil ? 'கைமுறையாகத் தேடு' : 'Enter / Search Manually',
+              onPress: () => handleAddNewAddress(),
+            },
+          ]
+        );
       }
     } catch (e) {
       setIsDetectingGps(false);
-      Alert.alert(
-        isTamil ? 'பிழை' : 'Location Error',
-        isTamil
-          ? 'இருப்பிடத்தைக் கண்டறிய முடியவில்லை. தயவுசெய்து மீண்டும் முயற்சிக்கவும்.'
-          : 'Could not detect GPS location. Please try again or select from saved addresses.'
-      );
+      setGpsError('Could not detect GPS location. Please try again or enter your address manually.');
     }
   };
 
+  // Selecting a Blinkit autocomplete suggestion opens the map pin step centered at those exact coordinates
+  const handleSelectSuggestion = item => {
+    triggerHaptic('light');
+    openedMapFromFormRef.current = false;
+    setEditingAddressId(null);
+    setSelectedTag('Home');
+    setCustomTag('');
+    setIsDefaultAddress(savedAddresses.length === 0);
+    populateFormFromLocation({
+      ...item,
+      locationSource: 'search',
+    });
+    setSearchQuery('');
+    setPlaceSuggestions([]);
+    setCurrentStep('map');
+  };
+
   // ------------------------------------------
-  // STEP 2 STATE: ADD ADDRESS DETAILS (Matching Image 1, 2, 3)
+  // STEP 2 STATE: ADD ADDRESS DETAILS
   // ------------------------------------------
   const [completeAddress, setCompleteAddress] = useState('');
   const [streetName, setStreetName] = useState('');
+  const [areaName, setAreaName] = useState('');
+  const [subLocality, setSubLocality] = useState('');
   const [cityName, setCityName] = useState('');
   const [districtName, setDistrictName] = useState('');
   const [stateName, setStateName] = useState('');
   const [pincodeVal, setPincodeVal] = useState('');
-  const [receiverName, setReceiverName] = useState('Customer');
-  const [receiverPhone, setReceiverPhone] = useState('9442461428');
-  const [selectedTag, setSelectedTag] = useState('Home'); // 'Home' | 'Work' | 'Hotel' | 'Others'
+  const [countryName, setCountryName] = useState('India');
+  const [receiverName, setReceiverName] = useState('');
+  const [receiverPhone, setReceiverPhone] = useState('');
+  const [selectedTag, setSelectedTag] = useState('Home'); // 'Home' | 'Office' | 'Other'
   const [customTag, setCustomTag] = useState('');
+  const [isDefaultAddress, setIsDefaultAddress] = useState(false);
   const [contactType, setContactType] = useState('myself'); // 'myself' | 'someone'
   const [googleMapsLink, setGoogleMapsLink] = useState('');
   const [hasPin, setHasPin] = useState(false);
@@ -230,6 +373,15 @@ export function DeliveryLocationFlowModal({
   const [editingAddressId, setEditingAddressId] = useState(null);
   const [deletingAddressId, setDeletingAddressId] = useState(null);
   const receiverNameInputRef = useRef(null);
+  const streetInputRef = useRef(null);
+  const areaInputRef = useRef(null);
+  const subLocalityInputRef = useRef(null);
+  const cityInputRef = useRef(null);
+  const districtInputRef = useRef(null);
+  const stateInputRef = useRef(null);
+  const pincodeInputRef = useRef(null);
+  const countryInputRef = useRef(null);
+  const receiverPhoneInputRef = useRef(null);
 
   // Single Unified Location Hierarchy Sheet
   // Step sequence: 'country' -> 'state' -> 'district' -> 'city'
@@ -364,9 +516,8 @@ export function DeliveryLocationFlowModal({
 
   const tagOptions = [
     { id: 'Home', label: isTamil ? 'வீடு' : 'Home', icon: 'home-outline' },
-    { id: 'Work', label: isTamil ? 'அலுவலகம்' : 'Work', icon: 'briefcase-outline' },
-    { id: 'Hotel', label: isTamil ? 'ஹோட்டல்' : 'Hotel', icon: 'business-outline' },
-    { id: 'Others', label: isTamil ? 'மற்றவை' : 'Others', icon: 'location-outline' },
+    { id: 'Office', label: isTamil ? 'அலுவலகம்' : 'Office', icon: 'briefcase-outline' },
+    { id: 'Other', label: isTamil ? 'மற்றவை' : 'Other', icon: 'location-outline' },
   ];
 
   // Open Unified Location Hierarchy Sheet
@@ -750,26 +901,33 @@ export function DeliveryLocationFlowModal({
     triggerHaptic('light');
     setEditingAddressId(null);
     setCompleteAddress('');
-    setStreetName(activeLocation?.street || activeLocation?.area || '');
-    setCityName(activeLocation?.city || 'Sattur');
-    setDistrictName(activeLocation?.district || 'Virudhunagar');
-    setStateName(activeLocation?.state || 'Tamil Nadu');
-    setPincodeVal(activeLocation?.pincode || '626203');
+    setStreetName(activeLocation?.street || '');
+    setAreaName(activeLocation?.area || '');
+    setSubLocality(activeLocation?.subLocality || '');
+    setCityName(activeLocation?.city || '');
+    setDistrictName(activeLocation?.district || '');
+    setStateName(activeLocation?.state || '');
+    setPincodeVal(activeLocation?.pincode || '');
+    setCountryName(activeLocation?.country || 'India');
     setSelectedTag('Home');
     setCustomTag('');
+    setIsDefaultAddress(savedAddresses.length === 0);
     setContactType('myself');
-    setReceiverName('Customer');
-    setReceiverPhone('9442461428');
+    setReceiverName('');
+    setReceiverPhone('');
     setGoogleMapsLink('');
     setHasPin(false);
     setPinCoords(null);
     previousPinStateRef.current = { hasPin: false, pinCoords: null, googleMapsLink: '' };
     setEditingLocation({
-      street: activeLocation?.street || activeLocation?.area || '',
-      city: activeLocation?.city || 'Sattur',
-      district: activeLocation?.district || 'Virudhunagar',
-      state: activeLocation?.state || 'Tamil Nadu',
-      pincode: activeLocation?.pincode || '626203',
+      street: activeLocation?.street || '',
+      area: activeLocation?.area || '',
+      subLocality: activeLocation?.subLocality || '',
+      city: activeLocation?.city || '',
+      district: activeLocation?.district || '',
+      state: activeLocation?.state || '',
+      pincode: activeLocation?.pincode || '',
+      country: activeLocation?.country || 'India',
       lat: null,
       lon: null,
       hasPin: false,
@@ -778,6 +936,33 @@ export function DeliveryLocationFlowModal({
     setCurrentStep('add_details');
   };
 
+  // Initialize modal step & prefill purchase-time Add/Edit form ONLY on modal open transition
+  useEffect(() => {
+    if (!visible || wasVisibleRef.current) return;
+    wasVisibleRef.current = true;
+    openedMapFromFormRef.current = false;
+    setGpsError(null);
+    setPlaceSuggestions([]);
+
+    const step = initialStep || 'select';
+    if (step === 'add_details') {
+      if (activeLocation && activeLocation.id && activeLocation.id !== 'initial_location') {
+        handleEditSavedAddress(activeLocation);
+      } else {
+        handleAddNewAddress();
+        if (activeLocation) {
+          populateFormFromLocation(activeLocation);
+          if (activeLocation.receiverName) setReceiverName(String(activeLocation.receiverName));
+          if (activeLocation.receiverPhone) setReceiverPhone(String(activeLocation.receiverPhone));
+        }
+      }
+      return;
+    }
+
+    setCurrentStep(step);
+    setEditingLocation(activeLocation || null);
+  }, [visible, initialStep]);
+
   // Switch to Edit Address Step with pre-filled fields
   const handleEditSavedAddress = item => {
     triggerHaptic('light');
@@ -785,33 +970,37 @@ export function DeliveryLocationFlowModal({
 
     const cAddr =
       item.completeAddress ||
+      item.doorNumber ||
       item.flatNo ||
       item.houseNo ||
       item.doorNo ||
-      item.street ||
       '';
     setCompleteAddress(cAddr);
-    setStreetName(item.street || item.area || '');
-    setCityName(item.city || 'Sattur');
-    setDistrictName(item.district || 'Virudhunagar');
-    setStateName(item.state || 'Tamil Nadu');
-    setPincodeVal(item.pincode || '626203');
+    setStreetName(item.street || '');
+    setAreaName(item.area || '');
+    setSubLocality(item.subLocality || '');
+    setCityName(item.city || '');
+    setDistrictName(item.district || '');
+    setStateName(item.state || '');
+    setPincodeVal(item.pincode || '');
+    setCountryName(item.country || 'India');
+    setIsDefaultAddress(Boolean(item.isDefault));
 
-    const tag = item.tag || item.locationType || 'Home';
-    if (['Home', 'Work', 'Hotel', 'Others'].includes(tag)) {
-      setSelectedTag(tag);
-      setCustomTag('');
+    const normTag = normalizeAddressTag(item.tag || item.locationType || 'Home');
+    if (normTag === 'Home' || normTag === 'Office' || normTag === 'Other') {
+      setSelectedTag(normTag);
+      setCustomTag(normTag === 'Other' ? (item.customLabel || '') : '');
     } else {
-      setSelectedTag('Others');
-      setCustomTag(tag);
+      setSelectedTag('Other');
+      setCustomTag(item.customLabel || normTag);
     }
 
     const cType =
       item.contactType ||
       (item.receiverName && item.receiverName !== 'Customer' ? 'someone' : 'myself');
     setContactType(cType);
-    setReceiverName(item.receiverName || 'Customer');
-    setReceiverPhone(item.receiverPhone || '9442461428');
+    setReceiverName(item.receiverName || '');
+    setReceiverPhone(item.receiverPhone || '');
 
     const itemHasCoords =
       Number.isFinite(Number(item.lat)) &&
@@ -859,6 +1048,33 @@ export function DeliveryLocationFlowModal({
     setCurrentStep('add_details');
   };
 
+  // Initialize modal step & prefill purchase-time Add/Edit form ONLY on modal open transition
+  useEffect(() => {
+    if (!visible || wasVisibleRef.current) return;
+    wasVisibleRef.current = true;
+    openedMapFromFormRef.current = false;
+    setGpsError(null);
+    setPlaceSuggestions([]);
+
+    const step = initialStep || 'select';
+    if (step === 'add_details') {
+      if (activeLocation && activeLocation.id && activeLocation.id !== 'initial_location') {
+        handleEditSavedAddress(activeLocation);
+      } else {
+        handleAddNewAddress();
+        if (activeLocation) {
+          populateFormFromLocation(activeLocation);
+          if (activeLocation.receiverName) setReceiverName(String(activeLocation.receiverName));
+          if (activeLocation.receiverPhone) setReceiverPhone(String(activeLocation.receiverPhone));
+        }
+      }
+      return;
+    }
+
+    setCurrentStep(step);
+    setEditingLocation(activeLocation || null);
+  }, [visible, initialStep]);
+
   // Delete saved address confirmation & execution
   const handlePromptDeleteAddress = item => {
     triggerHaptic('medium');
@@ -893,8 +1109,14 @@ export function DeliveryLocationFlowModal({
                     activeLocation?.formattedAddress === item.formattedAddress);
 
                 if (isCurrentActive) {
-                  const fallback = remaining.length > 0 ? remaining[0] : DEFAULT_USER_LOCATION;
-                  if (onSelectLocation) onSelectLocation(fallback);
+                  if (remaining.length > 0) {
+                    const fallback = normalizeAddressPayload(
+                      remaining.find(a => a.isDefault) || remaining[0]
+                    );
+                    if (onSelectLocation) onSelectLocation(fallback);
+                  } else if (onSelectLocation) {
+                    onSelectLocation(null);
+                  }
                 }
 
                 triggerHaptic('success');
@@ -949,64 +1171,118 @@ export function DeliveryLocationFlowModal({
         saveHasPin = true;
       }
 
-      const effectiveStreet = streetName.trim() || completeAddress.trim().split(',')[0] || cityName.trim();
+      const effectiveStreet = streetName.trim() || areaName.trim() || completeAddress.trim().split(',')[0] || '';
+      const effectiveArea = areaName.trim() || subLocality.trim() || effectiveStreet || cityName.trim();
       const cityKey = (cityName || '').trim().toLowerCase();
+
+      if (!saveHasPin && (!Number.isFinite(saveLat) || !Number.isFinite(saveLon))) {
+        const fwd = await forwardGeocodeAddress(
+          [effectiveStreet, effectiveArea, cityName.trim(), districtName.trim(), stateName.trim(), pincodeVal.trim()]
+            .filter(Boolean)
+            .join(', ')
+        );
+        if (fwd && Number.isFinite(Number(fwd.lat)) && Number.isFinite(Number(fwd.lon))) {
+          saveLat = Number(fwd.lat);
+          saveLon = Number(fwd.lon);
+          saveLink = `https://www.google.com/maps?q=${saveLat},${saveLon}`;
+          saveHasPin = true;
+        }
+      }
+
+      if (!Number.isFinite(saveLat) || !Number.isFinite(saveLon)) {
+        setSavingAddress(false);
+        Alert.alert(
+          isTamil ? 'இருப்பிட முள் தேவை' : 'Map Pin Required',
+          isTamil
+            ? 'துல்லியமான டெலிவரிக்கு வரைபடத்தில் உங்கள் இருப்பிடத்தை உறுதிப்படுத்தவும்.'
+            : 'We could not resolve coordinates for this address. Please tap "Set Pin" to confirm the location on the map.'
+        );
+        return;
+      }
 
       const parts = [
         completeAddress.trim(),
-        effectiveStreet !== completeAddress.trim() ? effectiveStreet : null,
+        effectiveStreet && effectiveStreet !== completeAddress.trim() ? effectiveStreet : null,
+        effectiveArea && effectiveArea !== effectiveStreet ? effectiveArea : null,
+        subLocality.trim() && subLocality.trim() !== effectiveArea ? subLocality.trim() : null,
         cityName.trim(),
-        districtName.trim(),
+        districtName.trim() && districtName.trim() !== cityName.trim() ? districtName.trim() : null,
         stateName.trim(),
         pincodeVal.trim(),
+        countryName.trim() || 'India',
       ].filter(Boolean);
 
-      const resolvedTag = (customTag.trim() || selectedTag || 'Home').trim();
+      const resolvedTag = selectedTag === 'Other' && customTag.trim() ? 'Other' : normalizeAddressTag(selectedTag);
+      const customLbl = selectedTag === 'Other' ? customTag.trim() : '';
       const finalId = editingAddressId || `addr_${Date.now()}`;
 
       const addressPayload = {
         id: finalId,
         tag: resolvedTag,
         locationType: resolvedTag,
-        label: `${resolvedTag} (${cityName.trim() || 'Saved'})`,
+        customLabel: customLbl,
+        label: `${customLbl || resolvedTag} (${cityName.trim() || 'Saved'})`,
+        doorNumber: completeAddress.trim(),
         completeAddress: completeAddress.trim(),
         street: effectiveStreet,
-        area: effectiveStreet,
+        area: effectiveArea,
+        subLocality: subLocality.trim(),
         city: cityName.trim(),
         district: districtName.trim() || (CITY_COORDINATES[cityKey]?.district || ''),
-        state: stateName.trim() || (CITY_COORDINATES[cityKey]?.state || 'Tamil Nadu'),
+        state: stateName.trim() || (CITY_COORDINATES[cityKey]?.state || ''),
         pincode: pincodeVal.trim(),
-        country: selectedCountryName || 'India',
+        country: countryName.trim() || 'India',
         googleMapsLink: saveLink,
         hasPin: saveHasPin,
+        isDefault: Boolean(isDefaultAddress || savedAddresses.length === 0),
+        isConfirmed: true,
         contactType: finalContactType,
         lat: saveLat,
         lon: saveLon,
         latitude: saveLat,
         longitude: saveLon,
-        locationSource: saveHasPin ? 'map' : 'manual',
-        receiverName: finalContactType === 'someone' ? receiverName.trim() : (receiverName.trim() || 'Customer'),
-        receiverPhone: finalContactType === 'someone' ? receiverPhone.replace(/\D/g, '').slice(-10) : (receiverPhone.replace(/\D/g, '').slice(-10) || '9442461428'),
+        locationSource: editingLocation?.locationSource || (saveHasPin ? 'map' : 'manual'),
+        receiverName: finalContactType === 'someone' ? receiverName.trim() : receiverName.trim(),
+        receiverPhone: receiverPhone.replace(/\D/g, '').slice(-10),
         formattedAddress: parts.join(', '),
         fullAddress: parts.join(', '),
         isActive: true,
       };
 
       const normalizedPayload = normalizeAddressPayload(addressPayload);
-      await saveActiveLocation(userId, normalizedPayload);
+      if (!isAddressComplete(normalizedPayload)) {
+        setSavingAddress(false);
+        Alert.alert(
+          isTamil ? 'முழுமையற்ற முகவரி' : 'Incomplete Address',
+          isTamil
+            ? 'தயவுசெய்து முழு முகவரி, நகரம், மாநிலம் மற்றும் 6 இலக்க அஞ்சல் குறியீட்டை நிரப்பவும்.'
+            : 'Please ensure Door/Building, Street/Area, City, State, and 6-digit PIN code are filled before saving.'
+        );
+        return;
+      }
 
-      // Update in-memory saved addresses list
+      const savedRecord = await saveSavedDeliveryAddress(userId, normalizedPayload, {
+        makeDefault: Boolean(normalizedPayload.isDefault),
+        activateSession: true,
+      });
+      if (normalizedPayload.isDefault) {
+        await setDefaultSavedAddress(userId, savedRecord.id || normalizedPayload.id);
+      }
+
       setSavedAddresses(prev => {
         const withoutCurrent = prev.filter(item => item.id !== finalId);
-        return [normalizedPayload, ...withoutCurrent];
+        const mapped = normalizedPayload.isDefault
+          ? withoutCurrent.map(item => ({ ...item, isDefault: false }))
+          : withoutCurrent;
+        return [savedRecord, ...mapped];
       });
 
       setSavingAddress(false);
       setEditingAddressId(null);
       setIsOrderingForSomeoneAlertVisible(false);
 
-      if (onSelectLocation) onSelectLocation(normalizedPayload);
-      onClose();
+      if (onSelectLocation) onSelectLocation(savedRecord, { skipPersist: true });
+      if (onClose) onClose();
     } catch (e) {
       setSavingAddress(false);
       console.log('Error saving address details:', e);
@@ -1014,20 +1290,51 @@ export function DeliveryLocationFlowModal({
     }
   };
 
-  // Step 2 Proceed: Validate and trigger "Ordering for someone else?" alert
+  // Step 2 Proceed: Validate ALL required structured fields before confirming & saving
   const handleSaveAddressProceed = async () => {
-    if (!cityName.trim()) {
-      Alert.alert(isTamil ? 'நகரம் தேவை' : 'City Required', 'Please select a city.');
-      handleOpenCityHierarchy('city');
-      return;
-    }
     if (!completeAddress.trim()) {
       Alert.alert(
-        isTamil ? 'முழு முகவரி தேவை' : 'Complete Address Required',
+        isTamil ? 'முழு முகவரி தேவை' : 'Door / Building Required',
         isTamil
           ? 'தயவுசெய்து உங்கள் வீடு / அடுக்குமாடி எண் மற்றும் கட்டிட பெயரை உள்ளிடவும்.'
-          : 'Please enter your complete address (Flat/House/Apartment/Floor no).'
+          : 'Please enter your Door / Flat / House / Building details.'
       );
+      return;
+    }
+    if (!streetName.trim() && !areaName.trim()) {
+      Alert.alert(
+        isTamil ? 'தெரு / பகுதி தேவை' : 'Street / Area Required',
+        'Please enter your Street / Road or Area / Locality.'
+      );
+      return;
+    }
+    if (!cityName.trim()) {
+      Alert.alert(isTamil ? 'நகரம் தேவை' : 'City Required', 'Please enter or select your City / Town.');
+      return;
+    }
+    if (!stateName.trim()) {
+      Alert.alert(isTamil ? 'மாநிலம் தேவை' : 'State Required', 'Please enter your State.');
+      return;
+    }
+    const cleanPin = pincodeVal.replace(/\D/g, '');
+    if (cleanPin.length < 6) {
+      Alert.alert(
+        isTamil ? 'அஞ்சல் குறியீடு தேவை' : 'Valid PIN Code Required',
+        'Please enter a valid 6-digit PIN / postal code.'
+      );
+      return;
+    }
+    if (selectedTag === 'Other' && !customTag.trim()) {
+      Alert.alert(
+        isTamil ? 'பெயர் தேவை' : 'Custom Label Required',
+        'Please enter a label for this Other address (e.g., Parents, Friend, Hostel).'
+      );
+      return;
+    }
+
+    // If user already filled receiver's contact details in the form, save directly
+    if (receiverName.trim() && receiverPhone.replace(/\D/g, '').length >= 10) {
+      await executeSaveAddressAndSwitch(contactType);
       return;
     }
 
@@ -1090,6 +1397,7 @@ export function DeliveryLocationFlowModal({
   // Open map to set or change pin
   const handleOpenMapToSetPin = () => {
     triggerHaptic('light');
+    openedMapFromFormRef.current = true;
     // Save current pin state to restore on cancel
     previousPinStateRef.current = {
       hasPin,
@@ -1123,6 +1431,7 @@ export function DeliveryLocationFlowModal({
       lat: targetLat,
       lon: targetLon,
     }));
+    openedMapFromFormRef.current = true;
     setCurrentStep('map');
   };
 
@@ -1165,7 +1474,7 @@ export function DeliveryLocationFlowModal({
     }, 450);
   };
 
-  const handleConfirmMapLocation = () => {
+  const handleConfirmMapLocation = async () => {
     triggerHaptic('medium');
     const targetLat = currentMapPinCoords?.latitude ?? mapRegion.latitude;
     const targetLon = currentMapPinCoords?.longitude ?? mapRegion.longitude;
@@ -1176,6 +1485,30 @@ export function DeliveryLocationFlowModal({
     }
 
     const generatedLink = `https://www.google.com/maps?q=${targetLat},${targetLon}`;
+
+    // If picked directly from quick search in Step 1 (not from Add/Edit Address form), confirm & save immediately to Dashboard
+    if (!openedMapFromFormRef.current) {
+      const quickLoc = normalizeAddressPayload({
+        ...(editingLocation || {}),
+        lat: Number(targetLat),
+        lon: Number(targetLon),
+        hasPin: true,
+        locationSource: 'map',
+        googleMapsLink: generatedLink,
+        isConfirmed: true,
+      });
+      const isInitialSetup = isMandatory || !isValidConfirmedLocation(activeLocation);
+      const savedQuick = isInitialSetup
+        ? await saveInitialUserLocation(userId, quickLoc)
+        : await saveActiveLocation(userId, quickLoc, {
+            addToSavedList: false,
+            updateCustomerAddress: false,
+          });
+      if (onSelectLocation) await onSelectLocation(savedQuick, { skipPersist: true });
+      if (onClose) onClose();
+      return;
+    }
+
     setHasPin(true);
     setPinCoords({ lat: Number(targetLat), lon: Number(targetLon) });
     setGoogleMapsLink(generatedLink);
@@ -1184,14 +1517,60 @@ export function DeliveryLocationFlowModal({
       lat: Number(targetLat),
       lon: Number(targetLon),
       hasPin: true,
+      locationSource: 'map',
       googleMapsLink: generatedLink,
     }));
+
+    if (editingLocation) {
+      if (!completeAddress.trim() && editingLocation.doorNumber) {
+        setCompleteAddress(editingLocation.doorNumber);
+      }
+      if (editingLocation.street) setStreetName(editingLocation.street);
+      if (editingLocation.area) setAreaName(editingLocation.area);
+      if (editingLocation.subLocality) setSubLocality(editingLocation.subLocality);
+      if (editingLocation.city) setCityName(editingLocation.city);
+      if (editingLocation.district) setDistrictName(editingLocation.district);
+      if (editingLocation.state) setStateName(editingLocation.state);
+      if (editingLocation.pincode) setPincodeVal(editingLocation.pincode);
+      if (editingLocation.country) setCountryName(editingLocation.country);
+    }
 
     setCurrentStep('add_details');
   };
 
+  // Initialize modal step & prefill purchase-time Add/Edit form ONLY on modal open transition
+  useEffect(() => {
+    if (!visible || wasVisibleRef.current) return;
+    wasVisibleRef.current = true;
+    openedMapFromFormRef.current = false;
+    setGpsError(null);
+    setPlaceSuggestions([]);
+
+    const step = initialStep || 'select';
+    if (step === 'add_details') {
+      if (activeLocation && activeLocation.id && activeLocation.id !== 'initial_location') {
+        handleEditSavedAddress(activeLocation);
+      } else {
+        handleAddNewAddress();
+        if (activeLocation) {
+          populateFormFromLocation(activeLocation);
+          if (activeLocation.receiverName) setReceiverName(String(activeLocation.receiverName));
+          if (activeLocation.receiverPhone) setReceiverPhone(String(activeLocation.receiverPhone));
+        }
+      }
+      return;
+    }
+
+    setCurrentStep(step);
+    setEditingLocation(activeLocation || null);
+  }, [visible, initialStep]);
+
   const handleCancelMapPin = () => {
     triggerHaptic('light');
+    if (!openedMapFromFormRef.current) {
+      setCurrentStep('select');
+      return;
+    }
     const prev = previousPinStateRef.current;
     setHasPin(prev.hasPin);
     setPinCoords(prev.pinCoords);
@@ -1206,6 +1585,33 @@ export function DeliveryLocationFlowModal({
 
     setCurrentStep('add_details');
   };
+
+  // Initialize modal step & prefill purchase-time Add/Edit form ONLY on modal open transition
+  useEffect(() => {
+    if (!visible || wasVisibleRef.current) return;
+    wasVisibleRef.current = true;
+    openedMapFromFormRef.current = false;
+    setGpsError(null);
+    setPlaceSuggestions([]);
+
+    const step = initialStep || 'select';
+    if (step === 'add_details') {
+      if (activeLocation && activeLocation.id && activeLocation.id !== 'initial_location') {
+        handleEditSavedAddress(activeLocation);
+      } else {
+        handleAddNewAddress();
+        if (activeLocation) {
+          populateFormFromLocation(activeLocation);
+          if (activeLocation.receiverName) setReceiverName(String(activeLocation.receiverName));
+          if (activeLocation.receiverPhone) setReceiverPhone(String(activeLocation.receiverPhone));
+        }
+      }
+      return;
+    }
+
+    setCurrentStep(step);
+    setEditingLocation(activeLocation || null);
+  }, [visible, initialStep]);
 
   // Safe distance calculation relative to current active GPS
   const currentGpsLat = activeLocation?.lat || DEFAULT_USER_LOCATION.lat;
@@ -1242,24 +1648,35 @@ export function DeliveryLocationFlowModal({
         <View style={styles.sheetContainer}>
           {/* Header */}
           <View style={styles.sheetHeaderRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
               <View style={styles.headerIconCircle}>
                 <Ionicons name="location" size={18} color="#10B981" />
               </View>
-              <Text style={[styles.sheetTitleText, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}>
-                {isTamil ? 'டெலிவரி முகவரியைத் தேர்வுசெய்க' : 'Select Delivery Location'}
-              </Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetTitleText, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}>
+                  {isTamil ? 'டெலிவரி முகவரியைத் தேர்வுசெய்க' : 'Select Delivery Location'}
+                </Text>
+                {isMandatory && (
+                  <Text style={{ fontSize: 11, color: '#10B981', marginTop: 1, fontWeight: '600' }}>
+                    {isTamil
+                      ? 'அருகிலுள்ள கடைகளைப் பார்க்க முகவரியை உறுதிப்படுத்தவும்'
+                      : 'Confirm delivery location to discover nearby shops'}
+                  </Text>
+                )}
+              </View>
             </View>
-            <TouchableOpacity
-              onPress={onClose}
-              style={styles.closeBtn}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-            >
-              <Ionicons name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-            </TouchableOpacity>
+            {!isMandatory && (
+              <TouchableOpacity
+                onPress={handleSafeClose}
+                style={styles.closeBtn}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              >
+                <Ionicons name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              </TouchableOpacity>
+            )}
           </View>
 
-          {/* Search Box */}
+          {/* Search Box (Blinkit-style area, street, city, PIN code autocomplete) */}
           <View
             style={[
               styles.liquidSearchBar,
@@ -1269,20 +1686,97 @@ export function DeliveryLocationFlowModal({
               },
             ]}
           >
-            <Ionicons name="search" size={17} color="#94A3B8" />
+            <Ionicons name="search" size={17} color="#10B981" />
             <TextInput
               style={[styles.liquidSearchInput, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}
-              placeholder={isTamil ? 'முகவரியைத் தேடுங்கள்...' : 'Search delivery location...'}
+              placeholder={isTamil ? 'பகுதி, தெரு, நகரம், அஞ்சல் குறியீடு தேடுக...' : 'Search area, street, locality, city or PIN...'}
               placeholderTextColor="#94A3B8"
               value={searchQuery}
               onChangeText={setSearchQuery}
             />
+            {searchingPlaces ? (
+              <ActivityIndicator size="small" color="#10B981" style={{ marginRight: 6 }} />
+            ) : null}
             {searchQuery ? (
               <TouchableOpacity onPress={() => setSearchQuery('')}>
                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
               </TouchableOpacity>
             ) : null}
           </View>
+
+          {/* Autocomplete Place Suggestions (when user searches >= 2 chars) */}
+          {searchQuery.trim().length >= 2 && placeSuggestions.length > 0 && (
+            <View
+              style={{
+                maxHeight: 220,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: isDarkMode ? 'rgba(16,185,129,0.22)' : 'rgba(0,0,0,0.08)',
+                backgroundColor: isDarkMode ? '#101C14' : '#FFFFFF',
+                marginBottom: 10,
+                overflow: 'hidden',
+              }}
+            >
+              <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+                {placeSuggestions.map(sugg => (
+                  <TouchableOpacity
+                    key={sugg.id}
+                    onPress={() => handleSelectSuggestion(sugg)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: isDarkMode ? 'rgba(255,255,255,0.08)' : '#E2E8F0',
+                    }}
+                  >
+                    <Ionicons name="pin" size={17} color="#10B981" style={{ marginRight: 10 }} />
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: '700',
+                          color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        }}
+                        numberOfLines={1}
+                      >
+                        {sugg.title}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          color: isDarkMode ? '#94A3B8' : '#64748B',
+                          marginTop: 1,
+                        }}
+                        numberOfLines={2}
+                      >
+                        {sugg.subtitle || sugg.formattedAddress}
+                      </Text>
+                    </View>
+                    <Ionicons name="arrow-forward" size={15} color="#10B981" />
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+          )}
+
+          {gpsError ? (
+            <View
+              style={{
+                backgroundColor: isDarkMode ? 'rgba(239,68,68,0.14)' : '#FEF2F2',
+                borderColor: 'rgba(239,68,68,0.35)',
+                borderWidth: 1,
+                borderRadius: 12,
+                padding: 10,
+                marginBottom: 10,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: isDarkMode ? '#FCA5A5' : '#B91C1C', fontWeight: '600' }}>
+                {gpsError}
+              </Text>
+            </View>
+          ) : null}
 
           {/* Quick Actions */}
           <View style={styles.quickActionsCol}>
@@ -1358,7 +1852,12 @@ export function DeliveryLocationFlowModal({
           </View>
 
           <ScrollView style={styles.savedScrollArea} showsVerticalScrollIndicator={false}>
-            {filteredAddresses.map(item => {
+            {loadingSaved && filteredAddresses.length === 0 ? (
+              <View style={{ paddingVertical: 8 }}>
+                <InlineListSkeleton isDarkMode={isDarkMode} count={3} />
+              </View>
+            ) : (
+              filteredAddresses.map(item => {
               const iconMeta = getTagVisual(item.tag || item.locationType);
               const dist =
                 item.lat && item.lon
@@ -1388,8 +1887,11 @@ export function DeliveryLocationFlowModal({
                   onPress={async () => {
                     triggerHaptic('light');
                     const resolved = normalizeAddressPayload(item);
-                    await saveActiveLocation(userId, resolved);
-                    if (onSelectLocation) onSelectLocation(resolved);
+                    await saveActiveLocation(userId, resolved, {
+                      addToSavedList: false,
+                      updateCustomerAddress: false,
+                    });
+                    if (onSelectLocation) onSelectLocation(resolved, { skipPersist: true });
                     onClose();
                   }}
                   activeOpacity={0.85}
@@ -1402,9 +1904,16 @@ export function DeliveryLocationFlowModal({
 
                     <View style={{ flex: 1, marginHorizontal: 10 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <Text style={[styles.savedCardTitle, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}>
-                          {item.tag || 'Saved Address'} ({item.city || item.area || 'Address'})
-                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                          <Text style={[styles.savedCardTitle, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}>
+                            {item.customLabel || item.tag || 'Saved'} {item.city || item.area ? `(${item.city || item.area})` : ''}
+                          </Text>
+                          {item.isDefault && (
+                            <View style={{ backgroundColor: 'rgba(16,185,129,0.18)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: '#10B981' }}>DEFAULT</Text>
+                            </View>
+                          )}
+                        </View>
                         {dist !== null && (
                           <View style={styles.distPill}>
                             <Text style={styles.distPillText}>{dist} km</Text>
@@ -1465,6 +1974,32 @@ export function DeliveryLocationFlowModal({
                     )}
 
                     <View style={styles.savedCardActionBtns}>
+                      {!item.isDefault && (
+                        <TouchableOpacity
+                          style={[
+                            styles.cardActionChip,
+                            {
+                              backgroundColor: isDarkMode ? 'rgba(59, 130, 246, 0.14)' : '#EFF6FF',
+                              borderColor: isDarkMode ? 'rgba(59, 130, 246, 0.28)' : 'rgba(59, 130, 246, 0.22)',
+                            },
+                          ]}
+                          onPress={async () => {
+                            triggerHaptic('light');
+                            const updatedList = await setDefaultSavedAddress(userId, item.id);
+                            if (Array.isArray(updatedList) && updatedList.length > 0) {
+                              setSavedAddresses(updatedList);
+                            }
+                          }}
+                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          activeOpacity={0.7}
+                        >
+                          <Ionicons name="star-outline" size={12} color="#3B82F6" />
+                          <Text style={[styles.cardActionChipText, { color: isDarkMode ? '#93C5FD' : '#1D4ED8' }]}>
+                            {isTamil ? 'இயல்பு' : 'Default'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+
                       {/* Edit Address Button */}
                       <TouchableOpacity
                         style={[
@@ -1513,7 +2048,8 @@ export function DeliveryLocationFlowModal({
                   </View>
                 </TouchableOpacity>
               );
-            })}
+            })
+            )}
 
             {filteredAddresses.length === 0 && !loadingSaved && (
               <View style={styles.emptySavedContainer}>
@@ -1577,10 +2113,7 @@ export function DeliveryLocationFlowModal({
 
 
       return (
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.sheetContainer}
-        >
+        <View style={styles.sheetContainer}>
           {/* Header */}
           <View style={styles.sheetHeaderRow}>
             <TouchableOpacity
@@ -1600,19 +2133,20 @@ export function DeliveryLocationFlowModal({
                 : (isTamil ? 'முகவரி விவரங்களைச் சேர்க்க' : 'Add address details')}
             </Text>
 
-            <TouchableOpacity
-              onPress={onClose}
-              style={styles.closeBtn}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-            >
-              <Ionicons name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-            </TouchableOpacity>
+            {!isMandatory && (
+              <TouchableOpacity
+                onPress={handleSafeClose}
+                style={styles.closeBtn}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              >
+                <Ionicons name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              </TouchableOpacity>
+            )}
           </View>
 
-          <ScrollView
+          <KeyboardAwareScrollView
             style={{ flex: 1 }}
             contentContainerStyle={{ paddingBottom: 28 }}
-            keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
             {/* SECTION 1: Address details */}
@@ -1676,7 +2210,7 @@ export function DeliveryLocationFlowModal({
                 </Text>
               </TouchableOpacity>
 
-              {/* Row 3: Enter complete address* */}
+              {/* Row 3: Door / House / Building No* + Street + Area + City/District/State/PIN/Country */}
               <View style={styles.fieldBox}>
                 <TextInput
                   style={[
@@ -1687,15 +2221,183 @@ export function DeliveryLocationFlowModal({
                       borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
                     },
                   ]}
-                  placeholder={isTamil ? 'முழு முகவரியை உள்ளிடவும்*' : 'Enter complete address*'}
+                  placeholder={isTamil ? 'வீடு / கதவு / கட்டிட எண்*' : 'Door / Flat / Building No.*'}
                   placeholderTextColor="#94A3B8"
                   value={completeAddress}
                   onChangeText={setCompleteAddress}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => streetInputRef.current?.focus()}
                 />
+
+                <TextInput
+                  ref={streetInputRef}
+                  style={[
+                    styles.cleanInput,
+                    {
+                      marginTop: 8,
+                      color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                      backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                      borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                    },
+                  ]}
+                  placeholder={isTamil ? 'தெரு / சாலை பெயர்*' : 'Street / Road Name*'}
+                  placeholderTextColor="#94A3B8"
+                  value={streetName}
+                  onChangeText={setStreetName}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => areaInputRef.current?.focus()}
+                />
+
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TextInput
+                    ref={areaInputRef}
+                    style={[
+                      styles.cleanInput,
+                      {
+                        flex: 1,
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'பகுதி / ஊர்*' : 'Area / Locality*'}
+                    placeholderTextColor="#94A3B8"
+                    value={areaName}
+                    onChangeText={setAreaName}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => subLocalityInputRef.current?.focus()}
+                  />
+                  <TextInput
+                    ref={subLocalityInputRef}
+                    style={[
+                      styles.cleanInput,
+                      {
+                        flex: 1,
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'துணை பகுதி' : 'Sub-locality'}
+                    placeholderTextColor="#94A3B8"
+                    value={subLocality}
+                    onChangeText={setSubLocality}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => cityInputRef.current?.focus()}
+                  />
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TextInput
+                    ref={cityInputRef}
+                    style={[
+                      styles.cleanInput,
+                      {
+                        flex: 1,
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'நகரம்*' : 'City / Town*'}
+                    placeholderTextColor="#94A3B8"
+                    value={cityName}
+                    onChangeText={setCityName}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => districtInputRef.current?.focus()}
+                  />
+                  <TextInput
+                    ref={districtInputRef}
+                    style={[
+                      styles.cleanInput,
+                      {
+                        flex: 1,
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'மாவட்டம்' : 'District'}
+                    placeholderTextColor="#94A3B8"
+                    value={districtName}
+                    onChangeText={setDistrictName}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => stateInputRef.current?.focus()}
+                  />
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TextInput
+                    ref={stateInputRef}
+                    style={[
+                      styles.cleanInput,
+                      {
+                        flex: 1,
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'மாநிலம்*' : 'State*'}
+                    placeholderTextColor="#94A3B8"
+                    value={stateName}
+                    onChangeText={setStateName}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => pincodeInputRef.current?.focus()}
+                  />
+                  <TextInput
+                    ref={pincodeInputRef}
+                    style={[
+                      styles.cleanInput,
+                      {
+                        flex: 0.75,
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'பின் கோடு*' : 'PIN Code*'}
+                    placeholderTextColor="#94A3B8"
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    value={pincodeVal}
+                    onChangeText={setPincodeVal}
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => countryInputRef.current?.focus()}
+                  />
+                </View>
+
+                <TextInput
+                  ref={countryInputRef}
+                  style={[
+                    styles.cleanInput,
+                    {
+                      marginTop: 8,
+                      color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                      backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                      borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                    },
+                  ]}
+                  placeholder={isTamil ? 'நாடு' : 'Country'}
+                  placeholderTextColor="#94A3B8"
+                  value={countryName}
+                  onChangeText={setCountryName}
+                  returnKeyType="done"
+                  onSubmitEditing={() => Keyboard.dismiss()}
+                />
+
                 <Text style={[styles.fieldHelperText, { color: isDarkMode ? '#94A3B8' : '#64748B' }]}>
                   {isTamil
-                    ? 'எடுத்துக்காட்டு: A-504, சாந்தி ஹைட்ஸ், மெயின் ரோடு, புதிய பேருந்து நிலையம் அருகில்'
-                    : 'Example: A-504, Shanti Heights, Link Road, Near Inorbit Mall, Malad West'}
+                    ? 'GPS அல்லது வரைபடத்திலிருந்து பெறப்பட்ட புலங்களைச் சரிபார்த்து தேவையானால் திருத்தலாம்.'
+                    : 'Verify or correct detected address details before confirming.'}
                 </Text>
               </View>
 
@@ -1822,8 +2524,8 @@ export function DeliveryLocationFlowModal({
                   onPress={() => {
                     triggerHaptic('light');
                     setContactType('myself');
-                    setReceiverName('Customer');
-                    setReceiverPhone('9442461428');
+                    setReceiverName('');
+                    setReceiverPhone('');
                   }}
                   activeOpacity={0.8}
                   accessibilityRole="radio"
@@ -1938,6 +2640,9 @@ export function DeliveryLocationFlowModal({
                   placeholderTextColor="#94A3B8"
                   value={receiverName}
                   onChangeText={setReceiverName}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => receiverPhoneInputRef.current?.focus()}
                 />
               </View>
 
@@ -1956,11 +2661,14 @@ export function DeliveryLocationFlowModal({
                     +91
                   </Text>
                   <TextInput
+                    ref={receiverPhoneInputRef}
                     style={[styles.phoneInputText, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}
                     placeholder={isTamil ? 'மொபைல் எண்*' : "Receiver's phone number*"}
                     placeholderTextColor="#94A3B8"
                     keyboardType="phone-pad"
                     maxLength={10}
+                    returnKeyType="done"
+                    onSubmitEditing={() => Keyboard.dismiss()}
                     value={receiverPhone}
                     onChangeText={setReceiverPhone}
                   />
@@ -1968,30 +2676,31 @@ export function DeliveryLocationFlowModal({
                 </View>
               </View>
 
-              {/* Save as address (optional) */}
+              {/* Save as address + Set as Default */}
               <View style={styles.contactFieldBox}>
-                <TextInput
-                  style={[
-                    styles.cleanInput,
-                    {
-                      color: isDarkMode ? '#FFFFFF' : '#0F172A',
-                      backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
-                      borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
-                    },
-                  ]}
-                  placeholder={isTamil ? 'முகவரி வகை (விருப்பமானது)' : 'Save as address (optional)'}
-                  placeholderTextColor="#94A3B8"
-                  value={customTag}
-                  onChangeText={t => {
-                    setCustomTag(t);
-                    setSelectedTag(t || 'Home');
-                  }}
-                />
+                {selectedTag === 'Other' && (
+                  <TextInput
+                    style={[
+                      styles.cleanInput,
+                      {
+                        color: isDarkMode ? '#FFFFFF' : '#0F172A',
+                        backgroundColor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+                        borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                      },
+                    ]}
+                    placeholder={isTamil ? 'தனிப்பயன் பெயர் (எ.கா., பெற்றோர், நண்பர்)*' : 'Custom label for Other (e.g., Parents, Friend)*'}
+                    placeholderTextColor="#94A3B8"
+                    returnKeyType="done"
+                    onSubmitEditing={() => Keyboard.dismiss()}
+                    value={customTag}
+                    onChangeText={setCustomTag}
+                  />
+                )}
 
-                {/* Tag Quick Chips */}
+                {/* Tag Quick Chips: Home, Office, Other */}
                 <View style={styles.tagChipsRow}>
                   {tagOptions.map(opt => {
-                    const isSelected = selectedTag === opt.id && !customTag;
+                    const isSelected = selectedTag === opt.id;
                     return (
                       <TouchableOpacity
                         key={opt.id}
@@ -2008,8 +2717,8 @@ export function DeliveryLocationFlowModal({
                         ]}
                         onPress={() => {
                           triggerHaptic('light');
-                          setCustomTag('');
                           setSelectedTag(opt.id);
+                          if (opt.id !== 'Other') setCustomTag('');
                         }}
                       >
                         <View
@@ -2048,6 +2757,31 @@ export function DeliveryLocationFlowModal({
                     );
                   })}
                 </View>
+
+                {/* Set as Default Address toggle */}
+                <TouchableOpacity
+                  onPress={() => {
+                    triggerHaptic('light');
+                    setIsDefaultAddress(prev => !prev);
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    marginTop: 12,
+                    paddingVertical: 6,
+                    gap: 8,
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <Ionicons
+                    name={isDefaultAddress ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={isDefaultAddress ? '#10B981' : '#94A3B8'}
+                  />
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: isDarkMode ? '#E2E8F0' : '#1E293B' }}>
+                    {isTamil ? 'இயல்புநிலை டெலிவரி முகவரியாக அமைக்கவும்' : 'Set as default delivery address'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
 
@@ -2072,7 +2806,7 @@ export function DeliveryLocationFlowModal({
                 </Text>
               )}
             </TouchableOpacity>
-          </ScrollView>
+          </KeyboardAwareScrollView>
 
           {/* UNIFIED PROGRESSIVE LOCATION HIERARCHY SHEET (Liquid Glass) */}
           {/* Step Sequence: Country -> State -> District -> City -> Street */}
@@ -2752,7 +3486,7 @@ export function DeliveryLocationFlowModal({
               </ScrollView>
             </View>
           )}
-        </KeyboardAvoidingView>
+        </View>
       );
     }
 
@@ -2794,7 +3528,13 @@ export function DeliveryLocationFlowModal({
             </View>
 
             <TouchableOpacity
-              onPress={handleCancelMapPin}
+              onPress={() => {
+                if (isMandatory && editingAddressId === null && !isValidConfirmedLocation(activeLocation)) {
+                  setCurrentStep('select');
+                } else {
+                  handleCancelMapPin();
+                }
+              }}
               style={[styles.mapHeaderCircleBtn, { backgroundColor: isDarkMode ? '#132018' : '#FFFFFF' }]}
               activeOpacity={0.8}
             >
@@ -3174,7 +3914,7 @@ export function DeliveryLocationFlowModal({
       visible={visible}
       animationType="slide"
       presentationStyle={currentStep === 'map' ? 'fullScreen' : Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={onClose}
+      onRequestClose={handleSafeClose}
     >
       <SafeAreaView
         edges={['top', 'left', 'right', 'bottom']}

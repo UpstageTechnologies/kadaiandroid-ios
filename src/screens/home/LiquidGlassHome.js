@@ -7,11 +7,12 @@ import {
   Image,
   TouchableOpacity,
   Dimensions,
-  ActivityIndicator,
   StatusBar,
   useColorScheme,
   Alert,
   LogBox,
+  BackHandler,
+  DeviceEventEmitter,
 } from 'react-native';
 
 // Suppress LogBox warning toast banner on app launch and runtime
@@ -34,21 +35,29 @@ import {
 import { getAuth, signOut } from '@react-native-firebase/auth';
 
 import { LiquidGlassHeader } from '../../components/liquidGlass/LiquidGlassHeader';
-import { StoreSidebarRail, DEFAULT_RAIL_CATEGORIES } from '../../components/liquidGlass/StoreSidebarRail';
+import { StoreSidebarRail } from '../../components/liquidGlass/StoreSidebarRail';
 import { TopShopsCarousel } from '../../components/liquidGlass/TopShopsCarousel';
 import { ProductCompareModal } from '../../components/liquidGlass/ProductCompareModal';
 import { AccountsModal } from '../../components/liquidGlass/AccountsModal';
+import { DeliveryLocationFlowModal } from '../../components/liquidGlass/AddressManagementModals';
 import { AnimatedSplashScreen } from '../../components/liquidGlass/AnimatedSplashScreen';
 import { TEXTURED_DARK, TEXTURED_LIGHT } from '../../components/liquidGlass/theme';
 import { triggerHaptic } from '../../components/liquidGlass/safeHaptics';
 import { calculateEffectivePricing } from '../../utils/pricing';
 import {
+  HomeProductGridSkeleton,
+  FoodMenuSkeleton,
+  ShimmerBox,
+  ShimmerTextLine,
+} from '../../components/ui/Skeleton';
+import {
   calculateDistance,
   getSellerCoordinates,
-  detectUserLocation,
   getCachedLocation,
   saveActiveLocation,
-  DEFAULT_USER_LOCATION,
+  fetchUserSavedAddresses,
+  isValidConfirmedLocation,
+  isShopWithinRadius,
   normalizeAddressPayload,
 } from '../../services/locationService';
 
@@ -63,6 +72,19 @@ export const cleanNorm = str =>
 
 export const normalizeCategoryValue = cleanNorm;
 
+const POS_CLOTHING_SIZE_UNITS = new Set(['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL', 'Free Size']);
+
+export const formatPosSizeLabel = (sizeVal, unitVal) => {
+  const s = String(sizeVal || '').trim();
+  const u = String(unitVal || '').trim();
+  const cleanU = u && u.toLowerCase() !== 'qty' ? u : '';
+  if (s && cleanU) {
+    if (POS_CLOTHING_SIZE_UNITS.has(cleanU)) return `Size: ${s}`;
+    return `${s} ${cleanU}`.trim();
+  }
+  return s || cleanU || '';
+};
+
 export const isRestaurantShop = sellerData => {
   const type = String(
     sellerData?.shopType ||
@@ -73,155 +95,64 @@ export const isRestaurantShop = sellerData => {
   return type === 'restaurant' || type.includes('restaurant');
 };
 
-export const CATEGORY_SYNONYMS = {
-  groceries: [
-    'grocery', 'groceries', 'maligai', 'staples', 'rice', 'dal', 'toor dal', 'wheat',
-    'atta', 'flour', 'arisi', 'paruppu', 'dhal', 'sugar', 'salt', 'provisions', 'grain',
-    'pulses', 'oilseeds', 'rava', 'sooji', 'maida', 'urad', 'moong', 'chana', 'poha', 'aval',
-    'மளிகை', 'அரிசி', 'பருப்பு', 'தானியங்கள்', 'மாவு',
-  ],
-  fruits: [
-    'fruit', 'fruits', 'veggie', 'veggies', 'vegetables', 'vegetable', 'strawberry', 'persimmon',
-    'onion', 'tomato', 'potato', 'keerai', 'greens', 'vengayam', 'thakkali', 'urulai', 'kaikari',
-    'pazhangal', 'apple', 'banana', 'mango', 'orange', 'citrus', 'carrot', 'beans', 'cabbage',
-    'காய்கறிகள்', 'பழங்கள்', 'கீரை', 'வெங்காயம்', 'தக்காளி',
-  ],
-  dairy: [
-    'dairy', 'milk', 'curd', 'butter', 'paneer', 'cheese', 'ghee', 'paal', 'thayir',
-    'vennai', 'nei', 'yogurt', 'cream', 'buttermilk', 'mor', 'khoya', 'kova',
-    'பால்', 'தயிர்', 'வெண்ணெய்', 'நெய்', 'பனீர்',
-  ],
-  oils: [
-    'oil', 'oils', 'ghee', 'sunflower', 'gingelly', 'groundnut', 'ennai', 'deepam',
-    'sesame', 'mustard', 'coconut oil', 'cooking oil', 'refined oil', 'marachekku',
-    'எண்ணெய்', 'சமையல் எண்ணெய்', 'நல்லெண்ணெய்', 'கடலை எண்ணெய்',
-  ],
-  spices: [
-    'spice', 'spices', 'masala', 'masalas', 'powder', 'chilli', 'turmeric', 'pepper',
-    'coriander', 'podigal', 'sambhar', 'garam', 'clove', 'cardamom', 'cinnamon', 'jeera',
-    'cumin', 'fenugreek', 'venthaiyam', 'milagu', 'seeragam', 'manjal', 'milagai',
-    'மசாலா', 'பொடிகள்', 'மஞ்சள்', 'மிளகு', 'சீரகம்', 'சாம்பார்',
-  ],
-  snacks: [
-    'snack', 'snacks', 'biscuit', 'biscuits', 'cookies', 'chips', 'murukku', 'mixture',
-    'sweets', 'chocolate', 'candy', 'namkeen', 'mittai', 'karam', 'mixture', 'ladoo',
-    'halwa', 'wafers', 'crisps', 'popcorn',
-    'சிற்றுண்டி', 'பிஸ்கட்', 'முறுக்கு', 'ஸ்வீட்ஸ்', 'மிட்டாய்',
-  ],
-  beverages: [
-    'beverage', 'beverages', 'tea', 'coffee', 'juice', 'soda', 'cool drinks', 'drink',
-    'horlicks', 'boost', 'water', 'health drink', 'energy drink', 'syrup', 'squash', 'chai',
-    'காபி', 'டீ', 'குளிர்பானங்கள்', 'பானங்கள்', 'ஜூஸ்',
-  ],
-  pooja: [
-    'pooja', 'puja', 'camphor', 'agarbathi', 'incense', 'oil', 'sambrani', 'divine',
-    'vilakku', 'dhoop', 'kumkum', 'vibuthi', 'karpooram', 'deepam', 'matchbox',
-    'wicks', 'cotton wick', 'thiri', 'chandanam',
-    'பூஜை', 'கற்பூரம்', 'அகர்பத்தி', 'சாம்பிராணி', 'விளக்கு', 'குங்குமம்',
-  ],
-  cleaning: [
-    'cleaning', 'household', 'detergent', 'soap', 'dishwash', 'cleaner', 'surf', 'rin',
-    'broom', 'mop', 'harpic', 'comfort', 'fabric', 'bleach', 'wash', 'scrubber', 'vim',
-    'floor cleaner', 'toilet cleaner', 'mosquito', 'repellent', 'all out', 'good knight',
-    'வீட்டு உபயோக பொருட்கள்', 'சுத்தம்', 'சலவை', 'சோப்பு',
-  ],
-  personal_care: [
-    'personal', 'care', 'hygiene', 'soap', 'shampoo', 'toothpaste', 'brush', 'lotion',
-    'hair', 'face', 'cream', 'cosmetics', 'beauty', 'skin', 'deodorant', 'powder',
-    'perfume', 'sanitary', 'napkin', 'pad', 'shaving', 'razor',
-    'தனிநபர் பராமரிப்பு', 'சோப்', 'ஷாம்பு', 'பற்பசை',
-  ],
-  hardware: [
-    'hardware', 'electrical', 'tools', 'bulb', 'wire', 'switch', 'tape', 'battery',
-    'lock', 'plumbing', 'led', 'plug', 'hammer', 'screwdriver', 'nail', 'screw',
-    'ஹார்டுவேர்', 'மின்சாதனங்கள்', 'டூல்ஸ்',
-  ],
-  stationery: [
-    'stationery', 'book', 'books', 'notebook', 'pen', 'pencil', 'eraser', 'scale',
-    'paper', 'stapler', 'fevicol', 'gum', 'crayons', 'marker', 'file', 'folder',
-    'ஸ்டேஷனரி', 'நோட்டு', 'புத்தகம்', 'பேனா',
-  ],
-  apparel: [
-    'clothes', 'clothing', 'dhoti', 'veshti', 'towel', 'saree', 'cotton', 'lungi',
-    'handloom', 'wear', 'fashion', 'shirt', 'pant', 'innerwear', 'banian',
-    'ஆடைகள்', 'வேஷ்டி', 'துண்டு', 'சேலை',
-  ],
-  bakery: [
-    'bakery', 'bread', 'bun', 'cake', 'rusk', 'toast', 'puff', 'pastry', 'cookies',
-    'brownie', 'muffin',
-    'பேக்கரி', 'ரொட்டி', 'கேக்', 'பன்',
-  ],
-};
-
 export const isProductMatchingCategory = (product, selectedCategory) => {
   if (!product || !selectedCategory) return true;
 
   const selId = cleanNorm(selectedCategory.id);
+  const selParentId = cleanNorm(selectedCategory.parentId);
   const prodCatId = cleanNorm(product.categoryId);
   const prodParentCatId = cleanNorm(product.parentCategoryId);
   const prodSubcatId = cleanNorm(product.subcategoryId);
 
-  // 1. Direct ID checks
-  if (selId) {
-    if (prodCatId && prodCatId === selId) return true;
-    if (prodParentCatId && prodParentCatId === selId) return true;
-    if (prodSubcatId && prodSubcatId === selId) return true;
-  }
-
-  if (Array.isArray(selectedCategory.childCategoryIds) && selectedCategory.childCategoryIds.length > 0) {
-    const childIds = selectedCategory.childCategoryIds.map(cleanNorm);
-    if (prodCatId && childIds.includes(prodCatId)) return true;
-    if (prodSubcatId && childIds.includes(prodSubcatId)) return true;
-  }
-
-  // 2. Text-based matching
   const prodCat = cleanNorm(product.category);
   const prodSubcat = cleanNorm(product.subcategory);
   const prodParentCat = cleanNorm(product.parentCategory);
-  const prodName = cleanNorm(product.name);
-  const prodNameTa = cleanNorm(product.nameTa);
-  const prodCombined = `${prodCat} ${prodSubcat} ${prodParentCat} ${prodName} ${prodNameTa}`;
+  const selName = cleanNorm(selectedCategory.name);
+  const selParentName = cleanNorm(selectedCategory.parentName);
 
-  const catNames = [
-    selectedCategory.name,
-    selectedCategory.shortName,
-    selectedCategory.nameTa,
-    selectedCategory.id,
-    ...(selectedCategory.childCategoryNames || []),
-  ]
-    .filter(Boolean)
-    .map(cleanNorm);
-
-  for (const cName of catNames) {
-    if (!cName) continue;
-    if (prodCat && (prodCat === cName || prodCat.includes(cName) || cName.includes(prodCat))) return true;
-    if (prodSubcat && (prodSubcat === cName || prodSubcat.includes(cName) || cName.includes(prodSubcat))) return true;
-    if (prodParentCat && (prodParentCat === cName || prodParentCat.includes(cName) || cName.includes(prodParentCat))) return true;
-  }
-
-  // 3. Keyword & Synonym matching
-  const explicitKeywords = Array.isArray(selectedCategory.keywords)
-    ? selectedCategory.keywords
-    : [];
-
-  let synonymList = [];
-  if (selId && CATEGORY_SYNONYMS[selId]) {
-    synonymList = CATEGORY_SYNONYMS[selId];
-  } else {
-    for (const [key, syns] of Object.entries(CATEGORY_SYNONYMS)) {
-      if (catNames.some(cName => cName === key || cName.includes(key) || key.includes(cName))) {
-        synonymList = [...synonymList, ...syns];
+  // Strict Subcategory Matching (POS single source of truth)
+  if (selectedCategory.level === 'subcategory') {
+    if (selId && prodSubcatId) {
+      if (prodSubcatId !== selId) return false;
+      if (selParentId && prodCatId && prodCatId !== selParentId && prodParentCatId !== selParentId) {
+        return false;
       }
+      return true;
     }
+    if (selName && prodSubcat && prodSubcat === selName) {
+      if (selParentId && prodCatId && prodCatId !== selParentId && prodParentCatId !== selParentId) {
+        return false;
+      }
+      if (selParentName && prodCat && prodCat !== selParentName && prodParentCat !== selParentName) {
+        return false;
+      }
+      return true;
+    }
+    return false;
   }
 
-  const allKeywords = [...new Set([...explicitKeywords, ...synonymList])].map(cleanNorm).filter(Boolean);
+  // Strict Main Category Matching (by IDs or exact normalized POS category name)
+  if (selId) {
+    if (prodCatId && prodCatId === selId) return true;
+    if (prodParentCatId && prodParentCatId === selId) return true;
+  }
 
-  for (const kw of allKeywords) {
-    if (kw.length < 2) continue;
-    if (prodCat && (prodCat === kw || prodCat.includes(kw))) return true;
-    if (prodSubcat && (prodSubcat === kw || prodSubcat.includes(kw))) return true;
-    if (prodCombined.includes(kw)) return true;
+  if (Array.isArray(selectedCategory.childCategoryIds) && selectedCategory.childCategoryIds.length > 0) {
+    const childIds = selectedCategory.childCategoryIds.map(cleanNorm).filter(Boolean);
+    if (prodSubcatId && childIds.includes(prodSubcatId)) return true;
+  }
+
+  if (selName) {
+    if (!prodCatId && prodCat && prodCat === selName) return true;
+    if (!prodParentCatId && prodParentCat && prodParentCat === selName) return true;
+    if (prodCat && prodCat === selName) return true;
+    if (
+      Array.isArray(selectedCategory.childCategoryNames) &&
+      prodSubcat &&
+      selectedCategory.childCategoryNames.map(cleanNorm).includes(prodSubcat)
+    ) {
+      return true;
+    }
   }
 
   return false;
@@ -379,7 +310,7 @@ export const parseProductOffer = (item, shop) => {
 export default function LiquidGlassHome({ navigation }) {
   const db = getFirestore();
   const authInstance = getAuth();
-  const { user, customerData } = useContext(AuthContext);
+  const { user, customerData, isLoading: authLoading } = useContext(AuthContext);
 
   // Theme & Language
   const systemColorScheme = useColorScheme(); // 'light' | 'dark' | null | undefined
@@ -435,60 +366,107 @@ export default function LiquidGlassHome({ navigation }) {
     }
   };
 
-  // User Active Delivery Location (GPS auto-detected on launch + cached persistence)
-  const [userLocation, setUserLocation] = useState(DEFAULT_USER_LOCATION);
-  const [isLocating, setIsLocating] = useState(false);
+  // User Active Delivery Location (Mandatory confirmed location on first launch)
+  const [userLocation, setUserLocation] = useState(null);
+  const [isMandatoryLocationOpen, setIsMandatoryLocationOpen] = useState(false);
+  const [locationGateChecked, setLocationGateChecked] = useState(false);
 
-  // Auto-detect user's current GPS location on app launch
+  // Restore valid confirmed delivery address or enforce mandatory location confirmation
   useEffect(() => {
+    if (authLoading) return;
     let isMounted = true;
 
-    // 1. Fast-path: Load cached active address from AsyncStorage or customerData
-    getCachedLocation()
-      .then(cached => {
-        if (isMounted && cached) {
-          setUserLocation(normalizeAddressPayload(cached));
-        } else if (customerData?.address) {
-          setUserLocation(normalizeAddressPayload(customerData.address));
-        } else {
-          // If no cached or saved address exists yet, detect GPS on first-time launch
-          setIsLocating(true);
-          detectUserLocation()
-            .then(detected => {
-              if (isMounted && detected) {
-                setUserLocation(normalizeAddressPayload(detected));
-                setIsLocating(false);
-              }
-            })
-            .catch(err => {
-              console.log('Location detection on launch note:', err?.message);
-              if (isMounted) setIsLocating(false);
-            });
+    const initConfirmedLocation = async () => {
+      try {
+        const cached = await getCachedLocation();
+        if (isMounted && cached && isValidConfirmedLocation(cached)) {
+          setUserLocation(cached);
+          setIsMandatoryLocationOpen(false);
+          setLocationGateChecked(true);
+          return;
         }
-      })
-      .catch(() => {});
+
+        if (customerData?.address && isValidConfirmedLocation(customerData.address)) {
+          const normalized = normalizeAddressPayload({ ...customerData.address, isConfirmed: true });
+          await saveActiveLocation(user?.uid, normalized, { addToSavedList: false });
+          if (isMounted) {
+            setUserLocation(normalized);
+            setIsMandatoryLocationOpen(false);
+            setLocationGateChecked(true);
+          }
+          return;
+        }
+
+        if (user?.uid) {
+          const saved = await fetchUserSavedAddresses(user.uid);
+          const preferred = saved.find(a => a.isDefault) || saved[0];
+          if (preferred && isValidConfirmedLocation(preferred)) {
+            await saveActiveLocation(user.uid, preferred, { addToSavedList: false });
+            if (isMounted) {
+              setUserLocation(preferred);
+              setIsMandatoryLocationOpen(false);
+              setLocationGateChecked(true);
+            }
+            return;
+          }
+        }
+
+        if (isMounted) {
+          setUserLocation(null);
+          setIsMandatoryLocationOpen(true);
+          setLocationGateChecked(true);
+        }
+      } catch (e) {
+        if (isMounted) {
+          setLocationGateChecked(true);
+          setIsMandatoryLocationOpen(true);
+        }
+      }
+    };
+
+    initConfirmedLocation();
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [authLoading, user?.uid, customerData?.address]);
 
-  const handleUpdateLocation = async newLoc => {
-    const resolved = normalizeAddressPayload(newLoc);
+  const handleUpdateLocation = async (newLoc, options = {}) => {
+    if (!newLoc) {
+      setUserLocation(null);
+      setIsMandatoryLocationOpen(true);
+      setSelectedShop(null);
+      setSelectedCategory(null);
+      return;
+    }
+    const resolved = normalizeAddressPayload({ ...newLoc, isConfirmed: true });
+    if (!isValidConfirmedLocation(resolved)) {
+      setIsMandatoryLocationOpen(true);
+      return;
+    }
     setUserLocation(resolved);
+    setIsMandatoryLocationOpen(false);
     setSelectedShop(null);
     setSelectedCategory(null);
-    await saveActiveLocation(user?.uid, resolved);
+    if (!options?.skipPersist) {
+      await saveActiveLocation(user?.uid, resolved, {
+        addToSavedList: false,
+        updateCustomerAddress: false,
+      });
+    }
   };
 
-  const resolvedCustomerLoc = normalizeAddressPayload(userLocation || DEFAULT_USER_LOCATION);
-  const customerLat = resolvedCustomerLoc.lat;
-  const customerLon = resolvedCustomerLoc.lon;
+  const resolvedCustomerLoc = userLocation ? normalizeAddressPayload(userLocation) : null;
+  const isLocationConfirmed = isValidConfirmedLocation(resolvedCustomerLoc);
+  const customerLat = resolvedCustomerLoc?.lat ?? null;
+  const customerLon = resolvedCustomerLoc?.lon ?? null;
 
   // Filter & Sort States
   const [sortBy, setSortBy] = useState('popular');
   const [selectedType, setSelectedType] = useState('all');
   const [priceRange, setPriceRange] = useState('all');
+  const [selectedSize, setSelectedSize] = useState('all');
+  const [selectedVariant, setSelectedVariant] = useState('all');
   const [favorites, setFavorites] = useState({});
 
   // Data States
@@ -496,25 +474,84 @@ export default function LiquidGlassHome({ navigation }) {
   const [selectedShop, setSelectedShop] = useState(null);
   const [products, setProducts] = useState([]);
   const [offers, setOffers] = useState([]);
-  const [loadingProducts, setLoadingProducts] = useState(false);
-  const [loadingOffers, setLoadingOffers] = useState(false);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingOffers, setLoadingOffers] = useState(true);
+  const [productsError, setProductsError] = useState(null);
+  const [discoveryReloadKey, setDiscoveryReloadKey] = useState(0);
   const [cart, setCart] = useState({});
   const [orders, setOrders] = useState([]);
 
-  // Restaurant Mode States
   const [isRestaurantMode, setIsRestaurantMode] = useState(false);
   const [restaurantSellers, setRestaurantSellers] = useState([]);
   const [selectedRestaurant, setSelectedRestaurant] = useState(null);
   const [restaurantFoods, setRestaurantFoods] = useState([]);
   const [loadingFoods, setLoadingFoods] = useState(false);
   const [selectedFoodCategory, setSelectedFoodCategory] = useState('All');
+  const isTransitioningRestaurantRef = useRef(false);
+  const restaurantOriginRef = useRef({
+    x: width * 0.52,
+    y: 108,
+    width: 108,
+    height: 36,
+  });
 
-  // Sync userLocation when active address changes in customer profile
   useEffect(() => {
-    if (customerData?.address) {
-      setUserLocation(normalizeAddressPayload(customerData.address));
+    const coverSub = DeviceEventEmitter.addListener('KADAI_RESTAURANT_REVEAL_COVERED', evt => {
+      setIsRestaurantMode(Boolean(evt?.targetMode));
+    });
+    const doneSub = DeviceEventEmitter.addListener('KADAI_RESTAURANT_REVEAL_DONE', () => {
+      isTransitioningRestaurantRef.current = false;
+    });
+    return () => {
+      coverSub.remove();
+      doneSub.remove();
+    };
+  }, []);
+
+  const handleToggleRestaurantMode = useCallback(
+    (nextMode, originRect = null) => {
+      if (originRect && Number.isFinite(originRect.x) && Number.isFinite(originRect.y)) {
+        restaurantOriginRef.current = originRect;
+      }
+      if (Boolean(nextMode) === isRestaurantMode && !isTransitioningRestaurantRef.current) {
+        return;
+      }
+      if (isTransitioningRestaurantRef.current) {
+        return;
+      }
+
+      const targetMode = Boolean(nextMode);
+      isTransitioningRestaurantRef.current = true;
+      DeviceEventEmitter.emit('KADAI_RESTAURANT_REVEAL', {
+        active: true,
+        direction: targetMode ? 'enter' : 'exit',
+        origin: originRect || restaurantOriginRef.current,
+        language,
+        id: Date.now(),
+      });
+    },
+    [isRestaurantMode, language],
+  );
+
+  // Android hardware back from Restaurant returns smoothly with reverse circular reveal
+  useEffect(() => {
+    if (!isRestaurantMode) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isTransitioningRestaurantRef.current) return true;
+      handleToggleRestaurantMode(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [isRestaurantMode, handleToggleRestaurantMode]);
+
+  // Sync initial customer profile location ONLY if active location is not yet set
+  useEffect(() => {
+    if (!userLocation && customerData?.address && isValidConfirmedLocation(customerData.address)) {
+      const normalized = normalizeAddressPayload({ ...customerData.address, isConfirmed: true });
+      setUserLocation(normalized);
+      setIsMandatoryLocationOpen(false);
     }
-  }, [customerData?.address]);
+  }, [customerData?.address, userLocation]);
 
   const customerCity = (
     userLocation?.city ||
@@ -558,16 +595,47 @@ export default function LiquidGlassHome({ navigation }) {
           });
         });
 
+        // Preload POS subcategories so hierarchy IDs, names & counts match POS 1:1
+        const enrichedCategories = await Promise.all(
+          fetchedCategories.map(async parentCat => {
+            try {
+              const subSnap = await getDocs(
+                collection(db, 'categories', parentCat.id, 'subcategories'),
+              );
+              const subSeen = new Set();
+              const subChildren = [];
+              subSnap.forEach(subDoc => {
+                if (subSeen.has(subDoc.id)) return;
+                const subData = subDoc.data() || {};
+                if (!isVisibleFirestoreCategory(subData)) return;
+                subSeen.add(subDoc.id);
+                subChildren.push(normalizeFirestoreCategory(subDoc, parentCat));
+              });
+              const sortedSubs = sortFirestoreCategories(subChildren);
+              subcategoryCache.current.set(parentCat.id, sortedSubs);
+              return {
+                ...parentCat,
+                subcategories: sortedSubs,
+                childCategoryIds: sortedSubs.map(c => c.id),
+                childCategoryNames: sortedSubs.map(c => c.name),
+              };
+            } catch (subErr) {
+              return {
+                ...parentCat,
+                subcategories: [],
+                childCategoryIds: [],
+                childCategoryNames: [],
+              };
+            }
+          }),
+        );
+
         if (!cancelled) {
-          if (fetchedCategories.length > 0) {
-            setCategories(sortFirestoreCategories(fetchedCategories));
-          } else {
-            setCategories(DEFAULT_RAIL_CATEGORIES);
-          }
+          setCategories(sortFirestoreCategories(enrichedCategories));
         }
       } catch (error) {
         if (!cancelled) {
-          setCategories(DEFAULT_RAIL_CATEGORIES);
+          setCategories([]);
           setCategoriesError(error);
         }
       } finally {
@@ -690,6 +758,20 @@ export default function LiquidGlassHome({ navigation }) {
   useEffect(() => {
     let cancelled = false;
 
+    if (!isLocationConfirmed) {
+      setLoadingProducts(true);
+      setLoadingOffers(true);
+      setSellers([]);
+      setRestaurantSellers([]);
+      setProducts([]);
+      setOffers([]);
+      return;
+    }
+
+    setLoadingProducts(true);
+    setLoadingOffers(true);
+    setProductsError(null);
+
     const sellerQuery = query(
       collection(db, 'users'),
       where('role', '==', 'seller'),
@@ -698,21 +780,32 @@ export default function LiquidGlassHome({ navigation }) {
     const unsubscribe = onSnapshot(
       sellerQuery,
       async snapshot => {
-        setLoadingProducts(true);
-        setLoadingOffers(true);
+        if (!cancelled) {
+          setLoadingProducts(true);
+          setLoadingOffers(true);
+          setProductsError(null);
+        }
 
         try {
           const isLocal = marketMode === 'local';
-          const normCustomerCity = normalizeCity(customerCity);
+          const effectiveRadiusKm = Number.isFinite(Number(radiusKm)) ? Number(radiusKm) : 3;
 
-          // Step 1: Pre-filter shops by location/eligibility
+          // Step 1: Pre-filter eligible online shops without duplicates
           const candidateSellers = [];
           const candidateRestaurants = [];
+          const seenSellerIds = new Set();
+
           snapshot.forEach(docSnap => {
+            if (seenSellerIds.has(docSnap.id)) return;
             const data = docSnap.data() || {};
 
-            // Exclude shops where online shopping is explicitly disabled
-            if (data.isOnlineShoppingEnabled === false) {
+            // Hide offline / inactive / suspended shops
+            if (
+              data.isOnlineShoppingEnabled === false ||
+              data.isOnline === false ||
+              data.online === false ||
+              String(data.shopStatus || '').toLowerCase() === 'offline'
+            ) {
               return;
             }
 
@@ -726,35 +819,21 @@ export default function LiquidGlassHome({ navigation }) {
 
             if (!isSellerActive) return;
 
+            seenSellerIds.add(docSnap.id);
             const isRest = isRestaurantShop(data);
+            const sellerCity = getSellerCity(data);
 
             if (isLocal) {
-              // Local mode: match seller registered business city
-              const sellerCity = getSellerCity(data);
-              const normSellerCity = normalizeCity(sellerCity);
+              // Strict 3 km proximity rule + fallback city/area matching when shop lacks coordinates
+              const proximity = isShopWithinRadius(
+                resolvedCustomerLoc,
+                data,
+                effectiveRadiusKm,
+              );
 
-              const isMatched = normCustomerCity
-                ? normSellerCity === normCustomerCity ||
-                  normSellerCity.includes(normCustomerCity) ||
-                  normCustomerCity.includes(normSellerCity)
-                : true;
-
-              if (isMatched) {
-                let distanceKm = null;
-                let distanceText = null;
-                const sellerCoords = getSellerCoordinates(data);
-                if (customerLat && customerLon && sellerCoords) {
-                  const d = calculateDistance(
-                    customerLat,
-                    customerLon,
-                    sellerCoords.latitude,
-                    sellerCoords.longitude,
-                  );
-                  if (typeof d === 'number' && !isNaN(d)) {
-                    distanceKm = Number(d.toFixed(1));
-                    distanceText = `${distanceKm} km`;
-                  }
-                }
+              if (proximity.eligible) {
+                const distanceKm = proximity.distanceKm;
+                const distanceText = distanceKm !== null ? `${distanceKm} km` : null;
 
                 const sellerPayload = {
                   id: docSnap.id,
@@ -773,7 +852,7 @@ export default function LiquidGlassHome({ navigation }) {
                 }
               }
             } else {
-              // Global mode: worldwide eligibility check
+              // Global mode: completely decoupled from 3 km local distance limits
               if (isGlobalEligibleSeller(data)) {
                 const sellerPayload = {
                   id: docSnap.id,
@@ -791,13 +870,13 @@ export default function LiquidGlassHome({ navigation }) {
             }
           });
 
-          // Step 2: For each candidate shop, read only its corresponding inventory:
-          // Local: users/{shopUid}/inventory
-          // Global: users/{shopUid}/global_inventory
+          // Step 2: For each eligible shop, read only its corresponding inventory
+          // Local: users/{shopUid}/inventory | Global: users/{shopUid}/global_inventory
           const targetCollection = isLocal ? 'inventory' : 'global_inventory';
           const verifiedSellers = [];
           const allProducts = [];
           const allOffers = [];
+          const seenProductKeys = new Set();
 
           for (const seller of candidateSellers) {
             try {
@@ -808,6 +887,8 @@ export default function LiquidGlassHome({ navigation }) {
               let validProductCount = 0;
 
               invSnap.forEach(docSnap => {
+                const uniqueKey = `${seller.id}_${docSnap.id}_${targetCollection}`;
+                if (seenProductKeys.has(uniqueKey)) return;
                 const data = docSnap.data() || {};
 
                 // Filter out products where online sale is explicitly disabled
@@ -826,6 +907,7 @@ export default function LiquidGlassHome({ navigation }) {
                 // Validate product
                 if (!isItemActive || qty <= 0 || price <= 0) return;
 
+                seenProductKeys.add(uniqueKey);
                 validProductCount++;
 
                 const prodName = String(data.itemName || data.name || 'Product').trim();
@@ -858,6 +940,7 @@ export default function LiquidGlassHome({ navigation }) {
                   null;
 
                 const rawSubcategory = String(
+                  data.subcategoryName ||
                   data.subcategory ||
                   data.subCategory ||
                   data.sub_category ||
@@ -884,6 +967,13 @@ export default function LiquidGlassHome({ navigation }) {
                   '',
                 ).trim();
 
+                const rawSize = String(data.size || '').trim();
+                const rawUnitType = String(data.unitType || data.unit || data.measurement || '').trim();
+                const rawVariant = String(
+                  data.variant || data.subName || data.productSubName || data.modelName || '',
+                ).trim();
+                const formattedSize = formatPosSizeLabel(rawSize, rawUnitType);
+
                 const productItem = {
                   id: docSnap.id,
                   shopId: seller.id,
@@ -893,9 +983,13 @@ export default function LiquidGlassHome({ navigation }) {
                   nameTa: data.nameTa || null,
                   brand: prodBrand,
                   subName: prodSubName,
+                  variant: rawVariant,
+                  variants: Array.isArray(data.variants) ? data.variants : [],
                   model: prodModel,
                   description: prodDesc,
                   itemNo: prodItemNo,
+                  hsnCode: String(data.hsnCode || '').trim(),
+                  barcode: String(data.barcode || '').trim(),
                   price,
                   salesPrice: price,
                   originalPrice: pricing.originalPrice,
@@ -914,7 +1008,10 @@ export default function LiquidGlassHome({ navigation }) {
                   parentCategory: rawParentCategory,
                   subcategoryId: typeof rawSubcategoryId === 'string' ? rawSubcategoryId : null,
                   subcategory: rawSubcategory,
-                  unit: data.unit || data.measurement || '1 pc',
+                  size: rawSize,
+                  unitType: rawUnitType,
+                  displaySize: formattedSize,
+                  unit: formattedSize || (rawUnitType && rawUnitType.toLowerCase() !== 'qty' ? rawUnitType : ''),
                   stockCount: `${qty} left`,
                   quantity: qty,
                   marketType: isLocal ? 'local' : 'global',
@@ -963,10 +1060,15 @@ export default function LiquidGlassHome({ navigation }) {
 
           if (cancelled) return;
 
-          // Sort stores alphabetically (distance sorting completely removed)
-          verifiedSellers.sort((a, b) =>
-            (a.shopName || a.name || '').localeCompare(b.shopName || b.name || ''),
-          );
+          // Sort stores by distance ascending in Local mode (fallback alphabetical)
+          verifiedSellers.sort((a, b) => {
+            if (isLocal && a.distanceKm !== null && b.distanceKm !== null && a.distanceKm !== b.distanceKm) {
+              return a.distanceKm - b.distanceKm;
+            }
+            if (isLocal && a.distanceKm !== null && b.distanceKm === null) return -1;
+            if (isLocal && a.distanceKm === null && b.distanceKm !== null) return 1;
+            return (a.shopName || a.name || '').localeCompare(b.shopName || b.name || '');
+          });
 
           // Sort discount offers by discount percentage descending
           allOffers.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
@@ -999,6 +1101,7 @@ export default function LiquidGlassHome({ navigation }) {
             setRestaurantSellers([]);
             setProducts([]);
             setOffers([]);
+            setProductsError(err);
           }
         } finally {
           if (!cancelled) {
@@ -1014,6 +1117,7 @@ export default function LiquidGlassHome({ navigation }) {
           setRestaurantSellers([]);
           setProducts([]);
           setOffers([]);
+          setProductsError(err);
           setLoadingProducts(false);
           setLoadingOffers(false);
         }
@@ -1024,7 +1128,16 @@ export default function LiquidGlassHome({ navigation }) {
       cancelled = true;
       unsubscribe();
     };
-  }, [customerCity, marketMode, db]);
+  }, [
+    customerCity,
+    customerLat,
+    customerLon,
+    radiusKm,
+    isLocationConfirmed,
+    marketMode,
+    db,
+    discoveryReloadKey,
+  ]);
 
   // Restaurant food menu real-time listener for currently selected restaurant
   useEffect(() => {
@@ -1148,6 +1261,18 @@ export default function LiquidGlassHome({ navigation }) {
   const handleAddToCart = product => {
     triggerHaptic('light');
 
+    if (!user) {
+      navigation.navigate('Login', {
+        pendingAction: {
+          type: 'ADD_TO_CART',
+          product,
+          quantity: 1,
+        },
+        returnRoute: 'CustomerHome',
+      });
+      return;
+    }
+
     // Multi-shop / Restaurant conflict guard
     const cartEntries = Object.values(cart || {});
     if (cartEntries.length > 0) {
@@ -1199,6 +1324,10 @@ export default function LiquidGlassHome({ navigation }) {
         img: product.img,
         shopId: product.shopId,
         shopName: product.shopName,
+        size: product.size || '',
+        unitType: product.unitType || '',
+        displaySize: product.displaySize || '',
+        variant: product.variant || product.subName || '',
         qty: 1,
       };
     }
@@ -1209,6 +1338,29 @@ export default function LiquidGlassHome({ navigation }) {
   const handleAddFoodToCart = (foodItem, restaurant) => {
     triggerHaptic('light');
     if (!restaurant) return;
+
+    if (!user) {
+      const foodProd = {
+        id: foodItem.id,
+        name: foodItem.name || foodItem.itemName,
+        price: Number(foodItem.price || foodItem.salesPrice || 0),
+        img: foodItem.imageUrl || foodItem.image || null,
+        shopId: restaurant.id,
+        shopName: restaurant.shopName || restaurant.name || 'Restaurant',
+        isRestaurant: true,
+        dietType: foodItem.dietType || null,
+        category: foodItem.category || 'Food',
+      };
+      navigation.navigate('Login', {
+        pendingAction: {
+          type: 'ADD_TO_CART',
+          product: foodProd,
+          quantity: 1,
+        },
+        returnRoute: 'CustomerHome',
+      });
+      return;
+    }
 
     // Multi-restaurant conflict guard
     const cartEntries = Object.values(cart || {});
@@ -1299,7 +1451,20 @@ export default function LiquidGlassHome({ navigation }) {
   };
 
   const handlePlaceOrder = async orderData => {
-    if (!user?.uid) return;
+    if (!user?.uid) {
+      navigation.navigate('Login', { returnRoute: 'CustomerHome' });
+      return;
+    }
+    if (!isValidConfirmedLocation(userLocation)) {
+      setIsMandatoryLocationOpen(true);
+      Alert.alert(
+        isTamil ? 'முகவரி தேவை' : 'Confirm Delivery Address',
+        isTamil
+          ? 'ஆர்டர் செய்வதற்கு முன் உங்கள் டெலிவரி முகவரியை உறுதிப்படுத்தவும்.'
+          : 'Please confirm your delivery location before placing an order.'
+      );
+      return;
+    }
     const rawId = Math.floor(100000 + Math.random() * 900000);
     const orderId = `KADAI-${rawId}`;
     const timestamp = new Date().toISOString();
@@ -1369,10 +1534,12 @@ export default function LiquidGlassHome({ navigation }) {
       customerId: user.uid,
       customerName: userLocation?.receiverName || customerData?.name || user.displayName || 'Smart Customer',
       customerEmail: user.email || '',
-      customerPhone: userLocation?.receiverPhone || user.phoneNumber || customerData?.mobile || '9442461428',
+      customerPhone: userLocation?.receiverPhone || user.phoneNumber || customerData?.mobile || '',
       deliveryAddress: formattedAddress,
       addressObj: userLocation,
-      locationTag: userLocation?.tag || 'Home',
+      locationTag: userLocation?.customLabel || userLocation?.tag || 'Home',
+      deliveryLat: userLocation?.lat ?? null,
+      deliveryLon: userLocation?.lon ?? null,
       items: cartArray,
       paymentMethod: orderData.paymentMethod || 'Cash on Delivery (COD)',
       totalAmount: Number(orderData.totalAmount || 0),
@@ -1386,7 +1553,8 @@ export default function LiquidGlassHome({ navigation }) {
       marketMode,
       isGlobalMode: marketMode === 'global',
       isRestaurant: hasRestaurantItems,
-      orderType: hasRestaurantItems ? 'restaurant' : 'retail',
+      orderType: hasRestaurantItems ? 'restaurant' : 'shop',
+      shopType: hasRestaurantItems ? 'Restaurant' : 'Store',
     };
 
     // 1. Primary write: Save to customers/{uid}/orders/{orderId}
@@ -1431,9 +1599,48 @@ export default function LiquidGlassHome({ navigation }) {
           total: currentShop.shopTotal,
           items: currentShop.items,
           isRestaurant: isRestGroup,
-          orderType: isRestGroup ? 'restaurant' : 'retail',
+          orderType: isRestGroup ? 'restaurant' : 'shop',
           shopType: isRestGroup ? 'Restaurant' : 'Store',
         });
+
+        // Dual-write to restaurant kitchen_orders collection for kitchen display / KDS
+        if (isRestGroup) {
+          const kotPayload = {
+            orderNumber: orderId,
+            orderId,
+            id: orderId,
+            customerUid: user.uid,
+            customerId: user.uid,
+            sellerId: String(sellerId),
+            masterUid: String(sellerId),
+            tableNo: 'Online Food Delivery',
+            waiterId: 'online_buyer',
+            waiterName: customerData?.name || user.displayName || 'Online Customer',
+            items: currentShop.items.map((it, idx) => ({
+              foodId: String(it.id || it.foodId || `dish_${idx}`),
+              name: String(it.name || it.itemName || 'Dish'),
+              price: Number(it.price || 0),
+              qty: Math.max(1, Number(it.qty || 1)),
+              dietType: it.dietType || null,
+              notes: it.notes || '',
+            })),
+            status: 'pending',
+            orderType: 'restaurant',
+            isRestaurant: true,
+            customerName: customerData?.name || user.displayName || 'Smart Customer',
+            customerPhone: user.phoneNumber || customerData?.mobile || '',
+            deliveryAddress: formattedAddress,
+            totalAmount: currentShop.shopTotal,
+            totalItems: currentShop.items.reduce((sum, i) => sum + (Number(i.qty) || 1), 0),
+            createdAt: timestamp,
+          };
+          try {
+            await setDoc(doc(db, 'users', sellerId, 'kitchen_orders', orderId), kotPayload);
+            await setDoc(doc(db, 'kitchen_orders', orderId), kotPayload);
+          } catch (kotErr) {
+            console.log('KOT dual-write note:', kotErr?.message);
+          }
+        }
       } catch (sellerErr) {
         console.log(`Seller notification for ${sellerId} note:`, sellerErr?.message);
       }
@@ -1515,6 +1722,106 @@ export default function LiquidGlassHome({ navigation }) {
 
   const isOrderActive = activeOrders.length > 0;
 
+  // Compute non-empty POS categories with accurate mapped counts & POS-backed Size / Variant filters
+  const scopedProductsForFilters = useMemo(() => {
+    if (!selectedShop) return products;
+    return products.filter(
+      p =>
+        p.shopId === selectedShop.id ||
+        p.storePrices?.some(sp => sp.shopId === selectedShop.id),
+    );
+  }, [products, selectedShop]);
+
+  const populatedCategories = useMemo(() => {
+    return (categories || [])
+      .map(cat => {
+        const subsWithCounts = (cat.subcategories || [])
+          .map(sub => {
+            const subCount = scopedProductsForFilters.filter(p =>
+              isProductMatchingCategory(p, sub),
+            ).length;
+            return { ...sub, productCount: subCount };
+          })
+          .filter(sub => sub.productCount > 0);
+
+        const mainCount = scopedProductsForFilters.filter(p =>
+          isProductMatchingCategory(p, cat),
+        ).length;
+
+        return {
+          ...cat,
+          productCount: mainCount,
+          subcategories: subsWithCounts,
+        };
+      })
+      .filter(cat => cat.productCount > 0);
+  }, [categories, scopedProductsForFilters]);
+
+  const handleLoadPopulatedSubcategories = useCallback(
+    async parentId => {
+      const matchedParent = populatedCategories.find(c => c.id === parentId);
+      if (matchedParent && Array.isArray(matchedParent.subcategories)) {
+        return matchedParent.subcategories;
+      }
+      const rawChildren = await loadSubcategories(parentId);
+      return rawChildren
+        .map(sub => ({
+          ...sub,
+          productCount: scopedProductsForFilters.filter(p =>
+            isProductMatchingCategory(p, sub),
+          ).length,
+        }))
+        .filter(sub => sub.productCount > 0);
+    },
+    [populatedCategories, loadSubcategories, scopedProductsForFilters],
+  );
+
+  const activeParentCategory = useMemo(() => {
+    if (!selectedCategory) return null;
+    const parentId =
+      selectedCategory.level === 'subcategory'
+        ? selectedCategory.parentId
+        : selectedCategory.id;
+    return populatedCategories.find(c => c.id === parentId) || null;
+  }, [selectedCategory, populatedCategories]);
+
+  const activeSubcategoriesForBar = useMemo(() => {
+    return activeParentCategory?.subcategories || [];
+  }, [activeParentCategory]);
+
+  const availableSizes = useMemo(() => {
+    const counts = new Map();
+    scopedProductsForFilters.forEach(p => {
+      const lbl = String(p.displaySize || p.size || '').trim();
+      if (!lbl) return;
+      counts.set(lbl, (counts.get(lbl) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [scopedProductsForFilters]);
+
+  const availableVariants = useMemo(() => {
+    const counts = new Map();
+    scopedProductsForFilters.forEach(p => {
+      const labels = new Set();
+      if (p.variant && String(p.variant).trim()) labels.add(String(p.variant).trim());
+      if (p.subName && String(p.subName).trim()) labels.add(String(p.subName).trim());
+      if (Array.isArray(p.variants)) {
+        p.variants.forEach(v => {
+          const vn = String(v?.name || v?.label || '').trim();
+          if (vn) labels.add(vn);
+        });
+      }
+      labels.forEach(lbl => {
+        counts.set(lbl, (counts.get(lbl) || 0) + 1);
+      });
+    });
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [scopedProductsForFilters]);
+
   // Filtered & Sorted Products
   const finalProductList = useMemo(() => {
     let list = [...products];
@@ -1528,7 +1835,7 @@ export default function LiquidGlassHome({ navigation }) {
       );
     }
 
-    // Filter by Category using schema-aware ID, synonym, and keyword matching
+    // Filter by Category using strict POS category/subcategory IDs & names
     if (selectedCategory) {
       list = list.filter(product => isProductMatchingCategory(product, selectedCategory));
     }
@@ -1541,8 +1848,10 @@ export default function LiquidGlassHome({ navigation }) {
         const pName = (p.name || '').toLowerCase();
         const pShop = (p.shopName || '').toLowerCase();
         const pCat = (p.category || '').toLowerCase();
+        const pSubCat = (p.subcategory || '').toLowerCase();
+        const pBrand = (p.brand || '').toLowerCase();
         const pTa = (p.nameTa || '').toLowerCase();
-        const haystack = `${pName} ${pShop} ${pCat} ${pTa}`;
+        const haystack = `${pName} ${pShop} ${pCat} ${pSubCat} ${pBrand} ${pTa}`;
         return terms.every(term => haystack.includes(term));
       });
     }
@@ -1559,8 +1868,35 @@ export default function LiquidGlassHome({ navigation }) {
       list = list.filter(p => p.price < 50);
     } else if (priceRange === '50_150') {
       list = list.filter(p => p.price >= 50 && p.price <= 150);
+    } else if (priceRange === '150_500') {
+      list = list.filter(p => p.price > 150 && p.price <= 500);
     } else if (priceRange === 'above_150') {
       list = list.filter(p => p.price > 150);
+    } else if (priceRange === 'above_500') {
+      list = list.filter(p => p.price > 500);
+    }
+
+    // Filter by POS Size
+    if (selectedSize && selectedSize !== 'all') {
+      const targetSize = cleanNorm(selectedSize);
+      list = list.filter(p => {
+        const lbl = cleanNorm(p.displaySize || p.size || '');
+        return lbl === targetSize;
+      });
+    }
+
+    // Filter by POS Variant
+    if (selectedVariant && selectedVariant !== 'all') {
+      const targetVar = cleanNorm(selectedVariant);
+      list = list.filter(p => {
+        if (cleanNorm(p.variant) === targetVar || cleanNorm(p.subName) === targetVar) {
+          return true;
+        }
+        if (Array.isArray(p.variants)) {
+          return p.variants.some(v => cleanNorm(v?.name || v?.label) === targetVar);
+        }
+        return false;
+      });
     }
 
     // Sort Products
@@ -1568,12 +1904,20 @@ export default function LiquidGlassHome({ navigation }) {
       list.sort((a, b) => a.price - b.price);
     } else if (sortBy === 'price_desc') {
       list.sort((a, b) => b.price - a.price);
-    } else if (sortBy === 'rating') {
-      list.sort((a, b) => (b.rating || 4.5) - (a.rating || 4.5));
     }
 
     return list;
-  }, [products, selectedShop, selectedCategory, searchQuery, selectedType, priceRange, sortBy]);
+  }, [
+    products,
+    selectedShop,
+    selectedCategory,
+    searchQuery,
+    selectedType,
+    priceRange,
+    selectedSize,
+    selectedVariant,
+    sortBy,
+  ]);
 
   // Filtered discount offers based on selected shop if any
   const displayedOffers = useMemo(() => {
@@ -1601,26 +1945,34 @@ export default function LiquidGlassHome({ navigation }) {
   );
 
   return (
-    <SafeAreaView
-      edges={['top', 'left', 'right']}
-      style={[
-        styles.safeArea,
-        { backgroundColor: isDarkMode ? '#080E0A' : '#F8FAFC' },
-      ]}
-    >
-      <StatusBar
-        barStyle={isDarkMode ? 'light-content' : 'dark-content'}
-        backgroundColor={isDarkMode ? '#080E0A' : '#F8FAFC'}
-      />
+      <SafeAreaView
+        edges={['top', 'left', 'right']}
+        style={[
+          styles.safeArea,
+          {
+            backgroundColor: isRestaurantMode
+              ? (isDarkMode ? '#1F060E' : '#FFF7ED')
+              : (isDarkMode ? '#080E0A' : '#F8FAFC'),
+          },
+        ]}
+      >
+        <StatusBar
+          barStyle={isRestaurantMode ? (isDarkMode ? 'light-content' : 'dark-content') : (isDarkMode ? 'light-content' : 'dark-content')}
+          backgroundColor={
+            isRestaurantMode
+              ? (isDarkMode ? '#1F060E' : '#FFF7ED')
+              : (isDarkMode ? '#080E0A' : '#F8FAFC')
+          }
+        />
 
 
 
       {/* MASTER LIQUID GLASS HEADER (Top Bar + Horizontal Filter Chips) */}
       <LiquidGlassHeader
-        userAddress={userLocation}
+        userAddress={userLocation || {}}
         onUpdateLocation={handleUpdateLocation}
         userId={user?.uid}
-        onAddressPress={() => navigation.navigate('LocationPickerScreen')}
+        onAddressPress={() => setIsMandatoryLocationOpen(true)}
         marketMode={marketMode}
         onToggleMarketMode={handleToggleMarketMode}
         radiusKm={radiusKm}
@@ -1635,11 +1987,18 @@ export default function LiquidGlassHome({ navigation }) {
         onSearchChange={setSearchQuery}
         selectedCategory={selectedCategory}
         onSelectCategory={setSelectedCategory}
-        categories={categories}
+        categories={populatedCategories}
+        totalProductCount={scopedProductsForFilters.length}
         categoriesLoading={categoriesLoading}
         categoriesError={categoriesError}
         onRetryCategories={retryLoadCategories}
-        onLoadSubcategories={loadSubcategories}
+        onLoadSubcategories={handleLoadPopulatedSubcategories}
+        availableSizes={availableSizes}
+        selectedSize={selectedSize}
+        onSelectSize={setSelectedSize}
+        availableVariants={availableVariants}
+        selectedVariant={selectedVariant}
+        onSelectVariant={setSelectedVariant}
         language={language}
         isDarkMode={isDarkMode}
         navigation={navigation}
@@ -1657,13 +2016,21 @@ export default function LiquidGlassHome({ navigation }) {
           const orderId = typeof target === 'object' && target !== null
             ? String(target.orderId || target.id || '')
             : (target ? String(target) : '');
+          const isRest = Boolean(
+            target &&
+            typeof target === 'object' &&
+            (target.isRestaurant === true ||
+              String(target.orderType || '').toLowerCase() === 'restaurant' ||
+              String(target.shopType || '').toLowerCase() === 'restaurant')
+          );
           navigation.navigate('TrackOrderScreen', {
             orderId,
+            isRestaurant: isRest,
             order: typeof target === 'object' && target !== null ? target : undefined,
           });
         }}
         isRestaurantMode={isRestaurantMode}
-        onToggleRestaurantMode={setIsRestaurantMode}
+        onToggleRestaurantMode={handleToggleRestaurantMode}
       />
 
       {/* MAIN BODY: LEFT SIDEBAR RAIL + RIGHT CONTENT AREA */}
@@ -1673,6 +2040,10 @@ export default function LiquidGlassHome({ navigation }) {
           shops={isRestaurantMode ? restaurantSellers : sellers}
           selectedShop={isRestaurantMode ? selectedRestaurant : selectedShop}
           onSelectShop={isRestaurantMode ? setSelectedRestaurant : setSelectedShop}
+          loadingShops={
+            loadingProducts &&
+            (isRestaurantMode ? restaurantSellers.length === 0 : sellers.length === 0)
+          }
           language={language}
           marketMode={marketMode}
           isDarkMode={isDarkMode}
@@ -1680,20 +2051,91 @@ export default function LiquidGlassHome({ navigation }) {
         />
 
         {/* RIGHT CONTENT AREA */}
-        <View style={[styles.rightContentArea, { backgroundColor: isDarkMode ? '#0D1711' : '#F4F8F5' }]}>
+        <View
+          style={[
+            styles.rightContentArea,
+            {
+              backgroundColor: isRestaurantMode
+                ? (isDarkMode ? '#18050B' : '#FFF8F1')
+                : (isDarkMode ? '#0D1711' : '#F4F8F5'),
+            },
+          ]}
+        >
           {isRestaurantMode ? (
             <ScrollView
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.catalogScrollContent}
             >
+              {/* RESTAURANT EXPERIENCE BACK / THEME BAR */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  marginBottom: 8,
+                  borderRadius: 14,
+                  backgroundColor: isDarkMode ? '#3B0918' : '#4A0E1C',
+                  borderWidth: 1,
+                  borderColor: 'rgba(234, 88, 12, 0.45)',
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 14,
+                      backgroundColor: '#EA580C',
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Ionicons name="restaurant" size={14} color="#FFF7ED" />
+                  </View>
+                  <View>
+                    <Text style={{ color: '#FFF7ED', fontSize: 13, fontWeight: '800' }}>
+                      {isTamil ? 'உணவக சிறப்புப் பகுதி' : 'Kadai Kitchens'}
+                    </Text>
+                    <Text style={{ color: '#FED7AA', fontSize: 10.5, fontWeight: '500' }}>
+                      {isTamil ? 'உடனடி சூடான உணவு டெலிவரி' : 'Freshly prepared nearby meals'}
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => handleToggleRestaurantMode(false)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 10,
+                    backgroundColor: 'rgba(255, 247, 237, 0.14)',
+                    borderWidth: 1,
+                    borderColor: 'rgba(253, 186, 116, 0.35)',
+                  }}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={isTamil ? 'கடைகளுக்குத் திரும்பு' : 'Back to Stores'}
+                >
+                  <Ionicons name="arrow-back" size={13} color="#FFF7ED" />
+                  <Text style={{ color: '#FFF7ED', fontSize: 11.5, fontWeight: '700' }}>
+                    {isTamil ? 'கடைகள்' : 'Stores'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
               {/* RESTAURANT HEADER CARD */}
               {selectedRestaurant ? (
                 <View
                   style={[
                     styles.restaurantHeaderBanner,
                     {
-                      backgroundColor: isDarkMode ? '#132018' : '#FFFFFF',
-                      borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
+                      backgroundColor: isDarkMode ? '#290913' : '#FFFFFF',
+                      borderColor: isDarkMode ? 'rgba(251, 146, 60, 0.25)' : 'rgba(234, 88, 12, 0.18)',
                     },
                   ]}
                 >
@@ -1777,33 +2219,33 @@ export default function LiquidGlassHome({ navigation }) {
                         return (
                           <TouchableOpacity
                             key={cat}
-                            style={[
-                              styles.foodCategoryChip,
-                              {
-                                backgroundColor: isChipActive
-                                  ? theme.neonGreen
-                                  : (isDarkMode ? '#1A2920' : '#E2E8F0'),
-                                borderColor: isChipActive
-                                  ? theme.neonGreen
-                                  : (isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'transparent'),
-                              },
-                            ]}
-                            onPress={() => setSelectedFoodCategory(cat)}
-                            activeOpacity={0.8}
-                          >
-                            <Text
                               style={[
-                                styles.foodCategoryChipText,
+                                styles.foodCategoryChip,
                                 {
-                                  color: isChipActive
-                                    ? '#050906'
-                                    : (isDarkMode ? '#E2E8F0' : '#334155'),
-                                  fontWeight: isChipActive ? '800' : '600',
+                                  backgroundColor: isChipActive
+                                    ? '#EA580C'
+                                    : (isDarkMode ? '#3A111D' : '#FFEDD5'),
+                                  borderColor: isChipActive
+                                    ? '#FB923C'
+                                    : (isDarkMode ? 'rgba(251, 146, 60, 0.2)' : 'transparent'),
                                 },
                               ]}
+                              onPress={() => setSelectedFoodCategory(cat)}
+                              activeOpacity={0.8}
                             >
-                              {cat}
-                            </Text>
+                              <Text
+                                style={[
+                                  styles.foodCategoryChipText,
+                                  {
+                                    color: isChipActive
+                                      ? '#FFF7ED'
+                                      : (isDarkMode ? '#FED7AA' : '#9A3412'),
+                                    fontWeight: isChipActive ? '800' : '600',
+                                  },
+                                ]}
+                              >
+                                {cat}
+                              </Text>
                           </TouchableOpacity>
                         );
                       })}
@@ -1825,13 +2267,29 @@ export default function LiquidGlassHome({ navigation }) {
               </View>
 
               {/* FOOD ITEMS LIST */}
-              {loadingFoods ? (
-                <View style={styles.loaderCenter}>
-                  <ActivityIndicator size="large" color={theme.neonGreen} />
-                  <Text style={[styles.loadingText, { color: theme.neonGreen }]}>
-                    {isTamil ? 'உணவு பட்டியல் ஏற்றப்படுகிறது...' : 'Loading food menu...'}
-                  </Text>
-                </View>
+              {loadingFoods || (loadingProducts && !selectedRestaurant && restaurantSellers.length === 0) ? (
+                <>
+                  {!selectedRestaurant && (
+                    <View
+                      style={[
+                        styles.restaurantHeaderBanner,
+                        {
+                          backgroundColor: isDarkMode ? '#132018' : '#FFFFFF',
+                          borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
+                        },
+                      ]}
+                    >
+                      <View style={styles.restaurantBannerRow}>
+                        <ShimmerBox width={48} height={48} borderRadius={24} isDarkMode={isDarkMode} />
+                        <View style={{ flex: 1, marginLeft: 10, gap: 6 }}>
+                          <ShimmerTextLine width="62%" height={15} isDarkMode={isDarkMode} />
+                          <ShimmerTextLine width="42%" height={11} isDarkMode={isDarkMode} />
+                        </View>
+                      </View>
+                    </View>
+                  )}
+                  <FoodMenuSkeleton isDarkMode={isDarkMode} count={4} />
+                </>
               ) : filteredRestaurantFoods.length === 0 ? (
                 <View style={styles.emptyGrid}>
                   <Ionicons name="restaurant-outline" size={48} color="#94A3B8" />
@@ -2031,13 +2489,94 @@ export default function LiquidGlassHome({ navigation }) {
                 isDarkMode={isDarkMode}
               />
 
+            {/* 2b. SUBCATEGORY QUICK CHIPS (Main Category -> Subcategory -> Products) */}
+            {activeParentCategory && activeSubcategoriesForBar.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 10 }}
+                contentContainerStyle={{ gap: 8, paddingRight: 10 }}
+              >
+                <TouchableOpacity
+                  onPress={() => setSelectedCategory(activeParentCategory)}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor:
+                      selectedCategory?.id === activeParentCategory.id &&
+                      selectedCategory?.level !== 'subcategory'
+                        ? theme.neonGreen
+                        : theme.glassBorder,
+                    backgroundColor:
+                      selectedCategory?.id === activeParentCategory.id &&
+                      selectedCategory?.level !== 'subcategory'
+                        ? theme.neonGreen
+                        : isDarkMode
+                        ? '#132018'
+                        : '#FFFFFF',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color:
+                        selectedCategory?.id === activeParentCategory.id &&
+                        selectedCategory?.level !== 'subcategory'
+                          ? '#050906'
+                          : theme.textWhite,
+                    }}
+                  >
+                    All {activeParentCategory.name} ({activeParentCategory.productCount})
+                  </Text>
+                </TouchableOpacity>
+                {activeSubcategoriesForBar.map(sub => {
+                  const isSubActive =
+                    selectedCategory?.level === 'subcategory' &&
+                    selectedCategory?.id === sub.id;
+                  return (
+                    <TouchableOpacity
+                      key={sub.id}
+                      onPress={() => setSelectedCategory(sub)}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        borderRadius: 16,
+                        borderWidth: 1,
+                        borderColor: isSubActive ? theme.neonGreen : theme.glassBorder,
+                        backgroundColor: isSubActive
+                          ? theme.neonGreen
+                          : isDarkMode
+                          ? '#132018'
+                          : '#FFFFFF',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: isSubActive ? '#050906' : theme.textWhite,
+                        }}
+                      >
+                        {sub.name} ({sub.productCount})
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
+
             {/* 3. ACTIVE SECTION HEADER & COUNT */}
             <View style={styles.listHeaderRow}>
               <Text style={[styles.listHeaderTitle, { color: theme.textWhite }]}>
                 {selectedShop
                   ? (selectedShop.shopName || selectedShop.name)
                   : selectedCategory
-                  ? (isTamil && selectedCategory.nameTa ? selectedCategory.nameTa : selectedCategory.name)
+                  ? selectedCategory.level === 'subcategory' && selectedCategory.parentName
+                    ? `${selectedCategory.parentName} › ${isTamil && selectedCategory.nameTa ? selectedCategory.nameTa : selectedCategory.name}`
+                    : (isTamil && selectedCategory.nameTa ? selectedCategory.nameTa : selectedCategory.name)
                   : (isTamil ? 'அனைத்து தயாரிப்புகள்' : 'Live Products')}
               </Text>
               <Text style={[styles.productCountText, { color: theme.neonGreen }]}>
@@ -2047,11 +2586,31 @@ export default function LiquidGlassHome({ navigation }) {
 
             {/* 4. 2-COLUMN PRODUCT GRID (Exact Zepto design matching screenshot) */}
             {loadingProducts ? (
-              <View style={styles.loaderCenter}>
-                <ActivityIndicator size="large" color={theme.neonGreen} />
-                <Text style={[styles.loadingText, { color: theme.neonGreen }]}>
-                  {isTamil ? 'தயாரிப்புகள் ஏற்றப்படுகின்றன...' : 'Loading fresh items...'}
+              <HomeProductGridSkeleton isDarkMode={isDarkMode} count={6} />
+            ) : productsError && finalProductList.length === 0 ? (
+              <View style={styles.emptyGrid}>
+                <Ionicons name="cloud-offline-outline" size={44} color="#F87171" />
+                <Text style={[styles.emptyGridTitle, { color: theme.textWhite }]}>
+                  {isTamil ? 'தயாரிப்புகளை ஏற்ற முடியவில்லை' : 'Unable to load products'}
                 </Text>
+                <Text style={[styles.emptyGridSub, { color: isDarkMode ? '#94A3B8' : '#64748B' }]}>
+                  {isTamil ? 'இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.' : 'Please check your connection and try again.'}
+                </Text>
+                <TouchableOpacity
+                  style={{
+                    marginTop: 12,
+                    paddingHorizontal: 18,
+                    paddingVertical: 9,
+                    borderRadius: 20,
+                    backgroundColor: theme.neonGreen,
+                  }}
+                  onPress={() => setDiscoveryReloadKey(key => key + 1)}
+                  activeOpacity={0.85}
+                >
+                  <Text style={{ color: '#050906', fontWeight: '800', fontSize: 13 }}>
+                    {isTamil ? 'மீண்டும் முயற்சி' : 'Retry'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             ) : finalProductList.length === 0 ? (
               <View style={styles.emptyGrid}>
@@ -2153,17 +2712,19 @@ export default function LiquidGlassHome({ navigation }) {
                         </View>
                       </View>
 
-                      {/* Weight badge & ADD Button Strip */}
+                      {/* Weight / Size badge & ADD Button Strip */}
                       <View style={styles.weightAddStrip}>
                         <View style={styles.weightInfoBox}>
-                          <Text style={[styles.weightText, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}>
-                            {item.unit || item.weight || '250 g'}
-                          </Text>
-                          {item.pieces && (
-                            <Text style={[styles.piecesText, { color: isDarkMode ? '#9CA3AF' : '#64748B' }]}>
-                              {item.pieces}
+                          {item.displaySize || item.unit || item.variant ? (
+                            <Text style={[styles.weightText, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]} numberOfLines={1}>
+                              {item.displaySize || item.unit || item.variant}
                             </Text>
-                          )}
+                          ) : null}
+                          {item.variant && item.displaySize && item.variant !== item.displaySize ? (
+                            <Text style={[styles.piecesText, { color: isDarkMode ? '#9CA3AF' : '#64748B' }]} numberOfLines={1}>
+                              {item.variant}
+                            </Text>
+                          ) : null}
                         </View>
 
                         {inCart === 0 ? (
@@ -2245,29 +2806,6 @@ export default function LiquidGlassHome({ navigation }) {
               </View>
             )}
 
-            {/* 5. "See all products ›" Pill Button */}
-            {finalProductList.length > 0 && (
-              <TouchableOpacity
-                style={[
-                  styles.seeAllBtn,
-                  {
-                    backgroundColor: isDarkMode ? '#243128' : '#E2E8F0',
-                    borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
-                    borderWidth: 1,
-                  },
-                ]}
-                activeOpacity={0.85}
-                onPress={() => {
-                  setSelectedShop(null);
-                  setSelectedCategory(null);
-                }}
-              >
-                <Text style={[styles.seeAllBtnText, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}>
-                  {isTamil ? 'அனைத்து தயாரிப்புகளையும் பார்க்கவும் ›' : 'See all products ›'}
-                </Text>
-              </TouchableOpacity>
-            )}
-
             <View style={{ height: 100 }} />
           </ScrollView>
         )}
@@ -2302,9 +2840,62 @@ export default function LiquidGlassHome({ navigation }) {
         onLogout={async () => {
           await signOut(authInstance);
         }}
-        onTrackOrder={orderId => {
+        onSignIn={() => {
           setIsAccountModalVisible(false);
-          navigation.navigate('TrackOrderScreen', { orderId });
+          navigation.navigate('Login');
+        }}
+        onDeleteAccount={async () => {
+          if (!user?.uid) return;
+          try {
+            const uid = user.uid;
+            try {
+              await deleteDoc(doc(db, 'customers', uid, 'cart', 'mainCart'));
+            } catch (e) {}
+            try {
+              const addrSnap = await getDocs(collection(db, 'customers', uid, 'saved_addresses'));
+              for (const addrDoc of addrSnap.docs) {
+                await deleteDoc(addrDoc.ref);
+              }
+            } catch (e) {}
+            try {
+              await deleteDoc(doc(db, 'customers', uid));
+            } catch (e) {}
+            const currentUser = authInstance.currentUser;
+            if (currentUser) {
+              await currentUser.delete();
+            }
+            await signOut(authInstance);
+            Toast.show({
+              type: 'success',
+              text1: isTamil ? 'கணக்கு நீக்கப்பட்டது' : 'Account Deleted',
+              text2: isTamil ? 'உங்கள் கணக்கு வெற்றிகரமாக நீக்கப்பட்டது.' : 'Your account has been permanently deleted.',
+            });
+          } catch (err) {
+            console.log('Account deletion error:', err);
+            if (err?.code === 'auth/requires-recent-login') {
+              Alert.alert(
+                isTamil ? 'மீண்டும் உள்நுழையவும்' : 'Re-authentication Required',
+                isTamil
+                  ? 'பாதுகாப்பு காரணங்களுக்காக உங்கள் கணக்கை நீக்குவதற்கு முன் மீண்டும் உள்நுழையவும்.'
+                  : 'For security, please sign in again before deleting your account.',
+                [
+                  {
+                    text: 'OK',
+                    onPress: () => navigation.navigate('Login'),
+                  },
+                ]
+              );
+            } else {
+              Alert.alert('Error', err?.message || 'Could not complete account deletion.');
+            }
+          }
+        }}
+        onTrackOrder={(orderId, meta) => {
+          setIsAccountModalVisible(false);
+          const isRest = typeof meta === 'boolean' 
+            ? meta 
+            : meta?.isRestaurant || false;
+          navigation.navigate('TrackOrderScreen', { orderId, isRestaurant: isRest });
         }}
         favorites={favorites}
         onToggleFavorite={toggleFavorite}
@@ -2320,7 +2911,24 @@ export default function LiquidGlassHome({ navigation }) {
           setSelectedShop(null);
         }}
       />
-    </SafeAreaView>
+
+      {/* MANDATORY DELIVERY LOCATION GATE (First launch / unconfirmed address) */}
+      <DeliveryLocationFlowModal
+        visible={locationGateChecked && isMandatoryLocationOpen}
+        isMandatory={!isLocationConfirmed}
+        initialStep="select"
+        onClose={() => {
+          if (isValidConfirmedLocation(userLocation)) {
+            setIsMandatoryLocationOpen(false);
+          }
+        }}
+        activeLocation={userLocation}
+        onSelectLocation={handleUpdateLocation}
+        userId={user?.uid}
+        language={language}
+        isDarkMode={isDarkMode}
+      />
+      </SafeAreaView>
   );
 }
 

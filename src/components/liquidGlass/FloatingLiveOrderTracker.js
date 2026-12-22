@@ -263,6 +263,13 @@ export default function FloatingLiveOrderTracker({ navigationRef }) {
       ? activeOrder.items.reduce((s, it) => s + (Number(it?.qty) || 1), 0)
       : 1);
 
+  const isRestaurant = Boolean(
+    activeOrder.isRestaurant ||
+    String(activeOrder.orderType || '').toLowerCase() === 'restaurant' ||
+    String(activeOrder.shopType || '').toLowerCase() === 'restaurant' ||
+    (Array.isArray(activeOrder.orderedShops) && activeOrder.orderedShops.some(s => s.isRestaurant || String(s.shopType || '').toLowerCase() === 'restaurant'))
+  );
+
   // Status & ETA label
   const s = (activeOrder.status || '').toLowerCase();
   let statusHeadline = '';
@@ -270,17 +277,23 @@ export default function FloatingLiveOrderTracker({ navigationRef }) {
     statusHeadline = isGlobal
       ? (isTamil ? '📦 வழியில் உள்ளது' : '📦 In Transit')
       : (isTamil ? '⚡ ~14 நிமி • வழியில் உள்ளது' : '⚡ ~14 mins • On the way');
-  } else if (s.includes('pack') || s.includes('ready')) {
-    statusHeadline = isTamil ? '📦 பொருட்கள் பேக் செய்யப்படுகிறது' : '📦 Items Packed & Ready';
+  } else if (s.includes('pack') || s.includes('ready') || s.includes('prepar') || s.includes('cook')) {
+    statusHeadline = isRestaurant
+      ? (isTamil ? '🍳 சமையலறையில் உணவு தயாராகிறது' : '🍳 Cooking in Kitchen')
+      : (isTamil ? '📦 பொருட்கள் பேக் செய்யப்படுகிறது' : '📦 Items Packed & Ready');
   } else if (s.includes('accept')) {
-    statusHeadline = isTamil ? '👍 கடைக்காரரால் ஏற்கப்பட்டது' : '👍 Order Accepted';
+    statusHeadline = isRestaurant
+      ? (isTamil ? '👍 உணவகத்தால் ஏற்கப்பட்டது' : '👍 Restaurant Accepted')
+      : (isTamil ? '👍 கடைக்காரரால் ஏற்கப்பட்டது' : '👍 Order Accepted');
   } else {
-    statusHeadline = isTamil ? '🎉 ஆர்டர் பதிவு செய்யப்பட்டது' : '🎉 Order Placed';
+    statusHeadline = isRestaurant
+      ? (isTamil ? '🎉 உணவகம் பெற்றது' : '🎉 Restaurant Preparing')
+      : (isTamil ? '🎉 ஆர்டர் பதிவு செய்யப்பட்டது' : '🎉 Order Placed');
   }
 
   const handleOpenTracking = () => {
     if (navigationRef && navigationRef.isReady && navigationRef.isReady()) {
-      navigationRef.navigate('TrackOrderScreen', { orderId });
+      navigationRef.navigate('TrackOrderScreen', { orderId, isRestaurant });
     }
   };
 
@@ -380,7 +393,7 @@ export default function FloatingLiveOrderTracker({ navigationRef }) {
             ]}
           >
             <Ionicons
-              name={isGlobal ? 'bus' : 'bicycle'}
+              name={isRestaurant ? 'restaurant' : isGlobal ? 'bus' : 'bicycle'}
               size={17}
               color={theme.neonGreen}
             />

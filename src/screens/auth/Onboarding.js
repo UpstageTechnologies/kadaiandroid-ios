@@ -49,7 +49,7 @@ export default function Onboarding({ navigation }) {
 
   const handleSkip = async () => {
     await markSeen();
-    navigation.replace('Login');
+    navigation.replace('CustomerHome');
   };
 
   const handleNext = async () => {
@@ -59,7 +59,7 @@ export default function Onboarding({ navigation }) {
       setIndex(next);
     } else {
       await markSeen();
-      navigation.replace('Login');
+      navigation.replace('CustomerHome');
     }
   };
 

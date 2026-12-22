@@ -15,10 +15,11 @@ import {
   StatusBar,
   Alert,
   BackHandler,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
+  Keyboard,
+  ActivityIndicator,
+  Linking,
 } from 'react-native';
+import { KeyboardAwareScrollView } from '../../components/ui';
 
 import Icon from 'react-native-vector-icons/Ionicons';
 
@@ -55,6 +56,15 @@ import {
 
 import AuthHeader from '../../components/layout/AuthHeader';
 import { AuthContext } from '../../context/AuthContext';
+import Toast from 'react-native-toast-message';
+import {
+  detectUserLocation,
+  getCachedLocation,
+  isValidConfirmedLocation,
+  migrateGuestAddressesToUser,
+  saveInitialUserLocation,
+} from '../../services/locationService';
+import { DeliveryLocationFlowModal } from '../../components/liquidGlass/AddressManagementModals';
 
 const GREEN = '#0B9D50';
 const GREEN_LIGHT = '#ECF9F1';
@@ -71,6 +81,9 @@ export default function RegisterOtpScreen({
   const {
     phone,
     mode = 'register',
+    pendingAction,
+    returnRoute,
+    returnParams,
   } = route.params || {};
 
   const {
@@ -82,6 +95,9 @@ export default function RegisterOtpScreen({
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [seconds, setSeconds] = useState(30);
+  const [newUserSetup, setNewUserSetup] = useState(null);
+  // newUserSetup: { status: 'locating' | 'resolving' | 'error', errorCode?: string, errorMessage?: string, uid: string, phoneNumber: string }
+  const [manualLocationOpen, setManualLocationOpen] = useState(false);
 
   useEffect(() => {
     const backHandler =
@@ -244,21 +260,91 @@ export default function RegisterOtpScreen({
         );
       }
 
+      const uid = currentUser.uid;
+      const db = getFirestore();
+
+      /*
+       * Process pending intent (e.g. Add to Cart) immediately upon user authentication
+       */
+      if (pendingAction?.type === 'ADD_TO_CART' && pendingAction?.product) {
+        try {
+          const prod = pendingAction.product;
+          const qty = pendingAction.quantity || 1;
+          const cartRef = doc(db, 'customers', uid, 'cart', 'mainCart');
+          const cartSnap = await getDoc(cartRef);
+          const currentItems = cartSnap.exists() ? (cartSnap.data()?.items || {}) : {};
+          const cartKey = prod.cartKey || prod.id;
+          const updatedItems = {
+            ...currentItems,
+            [cartKey]: {
+              id: prod.id,
+              cartKey,
+              name: prod.name || prod.itemName,
+              price: Number(prod.price || prod.salesPrice || 0),
+              img: prod.img || prod.imageUrl || prod.image || null,
+              shopId: prod.shopId,
+              shopName: prod.shopName,
+              isRestaurant: Boolean(prod.isRestaurant),
+              marketType: prod.marketType || 'local',
+              dietType: prod.dietType || null,
+              category: prod.category || 'Item',
+              size: prod.size || null,
+              unitType: prod.unitType || null,
+              variant: prod.variant || null,
+              selectedVariant: prod.selectedVariant || null,
+              qty: (currentItems[cartKey]?.qty || 0) + qty,
+            },
+          };
+          await setDoc(cartRef, {
+            items: updatedItems,
+            updatedAt: new Date().toISOString(),
+          });
+          Toast.show({
+            type: 'success',
+            text1: 'Added to Cart',
+            text2: `${prod.name || 'Item'} added to your cart.`,
+          });
+        } catch (err) {
+          console.log('Pending cart add note:', err);
+        }
+      }
+
+      /*
+       * Check if customer profile already exists in Firestore under their UID
+       */
+      const messagingInstance = getMessaging();
+      const customerRef = doc(db, 'customers', uid);
+
+      let customerExistsInDb = false;
+      let hasAddress = false;
+
+      try {
+        const customerSnap = await getDoc(customerRef);
+        if (customerSnap.exists()) {
+          customerExistsInDb = true;
+          const customer = customerSnap.data();
+          hasAddress = !!(
+            customer?.address &&
+            customer?.address?.lat != null &&
+            customer?.address?.lon != null
+          );
+        }
+      } catch (e) {
+        console.log('CUSTOMER PROFILE CHECK ERROR:', e?.message);
+      }
+
+      // Safely migrate any guest saved/confirmed addresses to Firestore without duplicates
+      const migrated = await migrateGuestAddressesToUser(uid);
+      if (!hasAddress && migrated?.activeAddress && isValidConfirmedLocation(migrated.activeAddress)) {
+        hasAddress = true;
+      }
+
+      const isExistingCustomer = mode === 'login' || customerExistsInDb;
+
       /*
        * EXISTING USER LOGIN
        */
-      if (mode === 'login') {
-        const uid = currentUser.uid;
-        const authInstance = getAuth();
-        const db = getFirestore();
-        const messagingInstance = getMessaging();
-
-        const customerRef = doc(
-          db,
-          'customers',
-          uid
-        );
-
+      if (isExistingCustomer) {
         /*
          * Save FCM token
          */
@@ -288,53 +374,33 @@ export default function RegisterOtpScreen({
           );
         }
 
-        /*
-         * Check customer address
-         */
-        let hasAddress = false;
-
-        try {
-          const customerSnap =
-            await getDoc(customerRef);
-
-          if (customerSnap.exists()) {
-            const customer = customerSnap.data();
-
-            hasAddress = !!(
-              customer?.address &&
-              customer?.address?.lat != null &&
-              customer?.address?.lon != null
-            );
-          }
-        } catch (e) {
-          console.log(
-            'CUSTOMER PROFILE CHECK ERROR:',
-            e?.message
-          );
-        }
-
         await setRegistrationInProgress(false);
 
         /*
-         * Existing customer but no address
+         * Existing customer (even if they haven't confirmed a location yet, home handles discovery/location)
+         * -> Return directly to exact intended route with params, or CustomerHome
          */
         if (!hasAddress) {
+          const guestConfirmedLoc = await getCachedLocation();
+          if (guestConfirmedLoc && isValidConfirmedLocation(guestConfirmedLoc)) {
+            await saveInitialUserLocation(uid, {
+              ...guestConfirmedLoc,
+              receiverPhone: phone || currentUser.phoneNumber || '',
+            });
+          }
+        }
+
+        if (returnRoute && returnRoute !== 'CustomerHome') {
           navigation.reset({
-            index: 0,
+            index: 1,
             routes: [
-              {
-                name: 'LocationPickerScreen',
-              },
+              { name: 'CustomerHome' },
+              { name: returnRoute, params: returnParams },
             ],
           });
-
           return;
         }
 
-        /*
-         * Existing customer + address
-         * → Dashboard
-         */
         navigation.reset({
           index: 0,
           routes: [
@@ -347,23 +413,35 @@ export default function RegisterOtpScreen({
         return;
       }
 
-      if (mode === 'register') {
-        await setRegistrationInProgress(true);
-
-        navigation.reset({
-          index: 0,
-          routes: [
-            {
-              name: 'RegisterAddress',
-              params: {
-                phone: phone || '',
-              },
-            },
-          ],
-        });
-
-        return;
+      /*
+       * NEW USER LOGIN:
+       * Create base profile record, fetch live GPS + reverse-geocode immediately,
+       * save as initial/default location, and go directly to Customer Home Dashboard.
+       */
+      let fcmToken = '';
+      try {
+        await requestPermission(messagingInstance);
+        fcmToken = await getToken(messagingInstance);
+      } catch (e) {
+        console.log('FCM setup skipped:', e?.message);
       }
+
+      const nowIso = new Date().toISOString();
+      await setDoc(
+        customerRef,
+        {
+          uid,
+          mobile: phone || currentUser.phoneNumber || '',
+          fcmToken: fcmToken || '',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+      await setRegistrationInProgress(false);
+
+      await runNewUserGpsFlow(uid, phone || currentUser.phoneNumber || '');
+      return;
     } catch (e) {
       console.log(
         'OTP verification error:',
@@ -380,6 +458,79 @@ export default function RegisterOtpScreen({
     } finally {
       setLoading(false);
     }
+  };
+
+  const navigateToDashboardAfterSetup = () => {
+    if (returnRoute && returnRoute !== 'CustomerHome') {
+      navigation.reset({
+        index: 1,
+        routes: [
+          { name: 'CustomerHome' },
+          { name: returnRoute, params: returnParams },
+        ],
+      });
+      return;
+    }
+
+    navigation.reset({
+      index: 0,
+      routes: [{ name: 'CustomerHome' }],
+    });
+  };
+
+  const runNewUserGpsFlow = async (uid, phoneNumber) => {
+    setNewUserSetup({
+      status: 'locating',
+      errorCode: null,
+      errorMessage: '',
+      uid,
+      phoneNumber,
+    });
+
+    const gpsResult = await detectUserLocation(stage => {
+      setNewUserSetup(prev =>
+        prev
+          ? {
+              ...prev,
+              status: stage === 'resolving' ? 'resolving' : 'locating',
+            }
+          : prev
+      );
+    });
+
+    if (gpsResult?.success && gpsResult?.location) {
+      await saveInitialUserLocation(uid, {
+        ...gpsResult.location,
+        receiverPhone: phoneNumber || '',
+        isDefault: true,
+        locationSource: 'gps',
+      });
+      setNewUserSetup(null);
+      navigateToDashboardAfterSetup();
+      return;
+    }
+
+    setNewUserSetup({
+      status: 'error',
+      errorCode: gpsResult?.errorCode || 'UNAVAILABLE',
+      errorMessage:
+        gpsResult?.errorMessage ||
+        'Unable to detect your GPS location. Retry or choose your delivery location manually.',
+      uid,
+      phoneNumber,
+    });
+  };
+
+  const handleManualLocationConfirmed = async loc => {
+    if (!loc || !newUserSetup?.uid) return;
+    setManualLocationOpen(false);
+    await saveInitialUserLocation(newUserSetup.uid, {
+      ...loc,
+      receiverPhone: loc.receiverPhone || newUserSetup.phoneNumber || '',
+      isDefault: true,
+    });
+    setNewUserSetup(null);
+    navigateToDashboardAfterSetup();
   };
 
   const handleResend = async () => {
@@ -407,19 +558,11 @@ export default function RegisterOtpScreen({
         showSkip={false}
       />
 
-      <KeyboardAvoidingView
-        behavior={
-          Platform.OS === 'ios'
-            ? 'padding'
-            : 'height'
-        }
+      <KeyboardAwareScrollView
         style={styles.keyboardContainer}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
           <View style={styles.content}>
             <View style={styles.brandContainer}>
               <View style={styles.brandIcon}>
@@ -519,6 +662,13 @@ export default function RegisterOtpScreen({
                   maxLength={6}
                   placeholder="000000"
                   placeholderTextColor="#A8B5AE"
+                  returnKeyType="done"
+                  onSubmitEditing={() => {
+                    Keyboard.dismiss();
+                    if (!loading && code.trim().length === 6) {
+                      handleVerify();
+                    }
+                  }}
                   editable={!loading}
                   autoFocus
                   accessibilityLabel="6-digit verification code"
@@ -638,8 +788,79 @@ export default function RegisterOtpScreen({
               </Text>
             </View>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAwareScrollView>
+
+      {newUserSetup && (
+        <View style={styles.gpsOverlay}>
+          <View style={styles.gpsCard}>
+            <View style={styles.gpsIconCircle}>
+              {newUserSetup.status === 'error' ? (
+                <Icon name="location-outline" size={34} color="#DC2626" />
+              ) : (
+                <ActivityIndicator size="large" color={GREEN} />
+              )}
+            </View>
+
+            <Text style={styles.gpsTitle}>
+              {newUserSetup.status === 'resolving'
+                ? 'Resolving your address...'
+                : newUserSetup.status === 'error'
+                ? 'Location Required'
+                : 'Detecting your GPS location...'}
+            </Text>
+
+            <Text style={styles.gpsSubtitle}>
+              {newUserSetup.status === 'error'
+                ? newUserSetup.errorMessage
+                : 'Setting your delivery location so we can load nearby stores and products right away.'}
+            </Text>
+
+            {newUserSetup.status === 'error' && (
+              <View style={styles.gpsActions}>
+                <TouchableOpacity
+                  style={styles.gpsPrimaryBtn}
+                  onPress={() => runNewUserGpsFlow(newUserSetup.uid, newUserSetup.phoneNumber)}
+                  activeOpacity={0.85}
+                >
+                  <Icon name="refresh" size={18} color={WHITE} />
+                  <Text style={styles.gpsPrimaryBtnText}>Retry GPS Location</Text>
+                </TouchableOpacity>
+
+                {newUserSetup.errorCode === 'PERMISSION_DENIED' && (
+                  <TouchableOpacity
+                    style={styles.gpsSecondaryBtn}
+                    onPress={() => Linking.openSettings().catch(() => {})}
+                    activeOpacity={0.85}
+                  >
+                    <Icon name="settings-outline" size={17} color={GREEN} />
+                    <Text style={styles.gpsSecondaryBtnText}>Open App Settings</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={styles.gpsSecondaryBtn}
+                  onPress={() => setManualLocationOpen(true)}
+                  activeOpacity={0.85}
+                >
+                  <Icon name="map-outline" size={17} color={GREEN} />
+                  <Text style={styles.gpsSecondaryBtnText}>Choose Location Manually</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      )}
+
+      <DeliveryLocationFlowModal
+        visible={manualLocationOpen}
+        onClose={() => setManualLocationOpen(false)}
+        initialStep="select"
+        activeLocation={null}
+        onSelectLocation={handleManualLocationConfirmed}
+        userId={newUserSetup?.uid}
+        isDarkMode={false}
+        isMandatory={true}
+      />
     </SafeAreaView>
   );
 }
@@ -1052,5 +1273,90 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '800',
     color: WHITE,
+  },
+
+  gpsOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 22,
+    zIndex: 50,
+  },
+
+  gpsCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: WHITE,
+    borderRadius: 22,
+    padding: 24,
+    alignItems: 'center',
+  },
+
+  gpsIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: GREEN_LIGHT,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+
+  gpsTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: DARK,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+
+  gpsSubtitle: {
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: MUTED,
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+
+  gpsActions: {
+    width: '100%',
+    gap: 10,
+  },
+
+  gpsPrimaryBtn: {
+    backgroundColor: GREEN,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+
+  gpsPrimaryBtnText: {
+    color: WHITE,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+
+  gpsSecondaryBtn: {
+    backgroundColor: GREEN_LIGHT,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+
+  gpsSecondaryBtnText: {
+    color: GREEN,
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

@@ -11,7 +11,9 @@ import {
   Alert,
   Platform,
   PermissionsAndroid,
+  Keyboard,
 } from 'react-native';
+import { KeyboardAwareScrollView } from '../../components/ui';
 
 import MapView, { Marker } from 'react-native-maps';
 import {
@@ -31,7 +33,8 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AuthContext } from '../../context/AuthContext';
 import AppHeader from '../../components/layout/AppHeader';
 import { colors } from '../../theme/tokens';
-import { saveActiveLocation } from '../../services/locationService';
+import { InlineListSkeleton } from '../../components/ui/Skeleton';
+import { saveActiveLocation, saveSavedDeliveryAddress } from '../../services/locationService';
 
 
 const validCoords = (lat, lon) => {
@@ -210,6 +213,8 @@ export default function LocationPickerScreen({ navigation }) {
   const [districtsLoading, setDistrictsLoading] = useState(false);
   const [citiesLoading, setCitiesLoading] = useState(false);
 
+  const areaInputRef = useRef(null);
+  const landmarkInputRef = useRef(null);
   const requestIds = useRef({
     states: 0,
     districts: 0,
@@ -840,32 +845,14 @@ const saveNewLocation = async () => {
     try {
       setLoading(true);
 
-      const customerRef = doc(db, 'customers', user.uid);
       const savedRef = doc(
         collection(db, 'customers', user.uid, 'saved_addresses'),
       );
-      const batch = writeBatch(db);
-
-      savedLocations.forEach(item => {
-        batch.update(
-          doc(db, 'customers', user.uid, 'saved_addresses', item.id),
-          {
-            isActive: false,
-          },
-        );
-      });
-
-      batch.set(savedRef, payload);
-      batch.set(
-        customerRef,
-        {
-          address: payload,
-        },
-        { merge: true },
+      await saveSavedDeliveryAddress(
+        user.uid,
+        { ...payload, id: savedRef.id },
+        { makeDefault: savedLocations.length === 0, activateSession: true },
       );
-
-      await batch.commit();
-      await saveActiveLocation(user.uid, payload);
 
       closeAddLocation();
 
@@ -1413,15 +1400,13 @@ const saveNewLocation = async () => {
                 />
               </TouchableOpacity>
             </View>
-<ScrollView
+<KeyboardAwareScrollView
   style={styles.modalScroll}
   contentContainerStyle={styles.modalContent}
   showsVerticalScrollIndicator={true}
   showsHorizontalScrollIndicator={false}
   scrollEnabled={true}
   nestedScrollEnabled={true}
-  keyboardShouldPersistTaps="handled"
-  keyboardDismissMode="on-drag"
   bounces={true}
   alwaysBounceVertical={true}
   overScrollMode="always"
@@ -1630,21 +1615,28 @@ const saveNewLocation = async () => {
 
                   <Text style={styles.label}>AREA / LOCALITY *</Text>
                   <TextInput
+                    ref={areaInputRef}
                     style={[styles.textInput, !city && styles.disabledInput]}
                     value={area}
                     onChangeText={setArea}
                     placeholder={city ? 'Enter Area / Locality (e.g. Gandhi Nagar)' : 'Select City first'}
                     placeholderTextColor="#94a3b8"
+                    returnKeyType="next"
+                    submitBehavior="submit"
+                    onSubmitEditing={() => landmarkInputRef.current?.focus()}
                     editable={!!city}
                   />
 
                   <Text style={styles.label}>LANDMARK (OPTIONAL)</Text>
                   <TextInput
+                    ref={landmarkInputRef}
                     style={[styles.textInput, !city && styles.disabledInput]}
                     value={landmark}
                     onChangeText={setLandmark}
                     placeholder="Enter nearby landmark (e.g. Near Bus Stand)"
                     placeholderTextColor="#94a3b8"
+                    returnKeyType="done"
+                    onSubmitEditing={() => Keyboard.dismiss()}
                     editable={!!city}
                   />
 
@@ -1700,14 +1692,14 @@ const saveNewLocation = async () => {
                   </>
                 )}
               </TouchableOpacity>
-            </ScrollView>
+            </KeyboardAwareScrollView>
           </SafeAreaView>
         </View>
       ) : null}
 
       {loading && !showAddLocation ? (
-        <View style={styles.loadingOverlay}>
-          <ActivityIndicator size="large" color={colors.brand} />
+        <View style={[styles.loadingOverlay, { paddingHorizontal: 16 }]}>
+          <InlineListSkeleton isDarkMode={false} count={3} />
         </View>
       ) : null}
     </View>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,9 +9,7 @@ import {
   StatusBar,
   Alert,
   BackHandler,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
+  Keyboard,
 } from 'react-native';
 
 import Icon from 'react-native-vector-icons/Ionicons';import { getAuth } from '@react-native-firebase/auth';
@@ -38,6 +36,11 @@ import {
 
 import AuthHeader from '../../components/layout/AuthHeader';
 import { AuthContext } from '../../context/AuthContext';
+import { KeyboardAwareScrollView } from '../../components/ui';
+import {
+  migrateGuestAddressesToUser,
+  saveActiveLocation,
+} from '../../services/locationService';
 
 export default function RegisterDetailsScreen({ navigation, route }) {
   const { setRegistrationInProgress } = useContext(AuthContext);
@@ -54,6 +57,9 @@ export default function RegisterDetailsScreen({ navigation, route }) {
     lat,
     lon,
     locationSource,
+    pendingAction,
+    returnRoute,
+    returnParams,
   } = route.params || {};
 
   const [name, setName] = useState('');
@@ -61,6 +67,7 @@ export default function RegisterDetailsScreen({ navigation, route }) {
   const [profession, setProfession] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const ageInputRef = useRef(null);
 
   const professions = [
     'Student',
@@ -250,7 +257,63 @@ await setDoc(
   profile,
   { merge: true }
 );
+      await migrateGuestAddressesToUser(uid);
+      if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lon))) {
+        await saveActiveLocation(uid, {
+          ...profile.address,
+          receiverName: valid.trimmedName,
+          receiverPhone: profile.mobile,
+        });
+      }
       await setRegistrationInProgress(false);
+
+      if (pendingAction?.type === 'ADD_TO_CART' && pendingAction?.product) {
+        try {
+          const prod = pendingAction.product;
+          const qty = pendingAction.quantity || 1;
+          const cartRef = doc(db, 'customers', uid, 'cart', 'mainCart');
+          const cartSnap = await getDoc(cartRef);
+          const currentItems = cartSnap.exists() ? (cartSnap.data()?.items || {}) : {};
+          const updatedItems = {
+            ...currentItems,
+            [prod.id]: {
+              id: prod.id,
+              name: prod.name || prod.itemName,
+              price: Number(prod.price || prod.salesPrice || 0),
+              img: prod.img || prod.imageUrl || prod.image || null,
+              shopId: prod.shopId,
+              shopName: prod.shopName,
+              isRestaurant: Boolean(prod.isRestaurant),
+              marketType: prod.marketType || 'local',
+              dietType: prod.dietType || null,
+              category: prod.category || 'Item',
+              qty: (currentItems[prod.id]?.qty || 0) + qty,
+            },
+          };
+          await setDoc(cartRef, {
+            items: updatedItems,
+            updatedAt: new Date().toISOString(),
+          });
+        } catch (cartErr) {
+          console.log('RegisterDetails pending cart error:', cartErr?.message);
+        }
+      }
+
+      if (returnRoute && returnRoute !== 'CustomerHome') {
+        navigation.reset({
+          index: 1,
+          routes: [
+            { name: 'CustomerHome' },
+            { name: returnRoute, params: returnParams },
+          ],
+        });
+        return;
+      }
+
+      navigation.reset({
+        index: 0,
+        routes: [{ name: 'CustomerHome' }],
+      });
 
     } catch (e) {
       console.log(
@@ -288,66 +351,64 @@ await setDoc(
         showSkip={false}
       />
 
-      <KeyboardAvoidingView
-        behavior={
-          Platform.OS === 'ios'
-            ? 'padding'
-            : 'height'
-        }
+      <KeyboardAwareScrollView
         style={{ flex: 1 }}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.content}>
+        <View style={styles.content}>
 
-            <Text style={styles.heading}>
-              Tell us about you
+          <Text style={styles.heading}>
+            Tell us about you
+          </Text>
+
+          <Text style={styles.sub}>
+            A few quick details to personalize your experience.
+          </Text>
+
+          {/* NAME */}
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>
+              Full Name *
             </Text>
 
-            <Text style={styles.sub}>
-              A few quick details to personalize your experience.
+            <TextInput
+              style={styles.input}
+              placeholder="Enter your full name"
+              placeholderTextColor={colors.muted}
+              value={name}
+              onChangeText={setName}
+              returnKeyType="next"
+              submitBehavior="submit"
+              onSubmitEditing={() => ageInputRef.current?.focus()}
+              editable={!loading}
+            />
+          </View>
+
+          {/* AGE */}
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>
+              Age *
             </Text>
 
-            {/* NAME */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>
-                Full Name *
-              </Text>
-
-              <TextInput
-                style={styles.input}
-                placeholder="Enter your full name"
-                placeholderTextColor={colors.muted}
-                value={name}
-                onChangeText={setName}
-                editable={!loading}
-              />
-            </View>
-
-            {/* AGE */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>
-                Age *
-              </Text>
-
-              <TextInput
-                style={styles.input}
-                placeholder="Enter your age"
-                placeholderTextColor={colors.muted}
-                value={age}
-                onChangeText={(text) =>
-                  setAge(
-                    text.replace(/[^0-9]/g, '')
-                  )
-                }
-                keyboardType="number-pad"
-                maxLength={3}
-                editable={!loading}
-              />
-            </View>
+            <TextInput
+              ref={ageInputRef}
+              style={styles.input}
+              placeholder="Enter your age"
+              placeholderTextColor={colors.muted}
+              value={age}
+              onChangeText={(text) =>
+                setAge(
+                  text.replace(/[^0-9]/g, '')
+                )
+              }
+              keyboardType="number-pad"
+              returnKeyType="done"
+              onSubmitEditing={() => Keyboard.dismiss()}
+              maxLength={3}
+              editable={!loading}
+            />
+          </View>
 
             {/* PROFESSION */}
             <View style={styles.inputGroup}>
@@ -425,8 +486,7 @@ await setDoc(
             )}
           </TouchableOpacity>
 
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

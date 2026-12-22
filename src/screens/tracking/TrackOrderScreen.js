@@ -26,6 +26,7 @@ import Toast from 'react-native-toast-message';
 import { AuthContext } from '../../context/AuthContext';
 import { TEXTURED_DARK, TEXTURED_LIGHT } from '../../components/liquidGlass/theme';
 import { triggerHaptic } from '../../components/liquidGlass/safeHaptics';
+import { TrackOrderSkeleton } from '../../components/ui/Skeleton';
 
 export default function TrackOrderScreen({ route, navigation }) {
   const db = getFirestore();
@@ -251,12 +252,22 @@ export default function TrackOrderScreen({ route, navigation }) {
   }, [db, user, activeOrderId, routeOrderId]);
 
   // Status order & overall progress calculation
-  const statusOrder = ['Order Placed', 'Accepted', 'Packed', 'Out For Delivery', 'Delivered'];
+  const isRestOrder = Boolean(
+    route?.params?.isRestaurant || 
+    orderData?.isRestaurant || 
+    String(orderData?.orderType || '').toLowerCase() === 'restaurant' ||
+    String(orderData?.shopType || '').toLowerCase() === 'restaurant'
+  );
+
+  const statusOrder = isRestOrder 
+    ? ['Order Placed', 'Accepted', 'Preparing', 'Out For Delivery', 'Delivered']
+    : ['Order Placed', 'Accepted', 'Packed', 'Out For Delivery', 'Delivered'];
 
   const getOverallProgressRatio = status => {
     const s = (status || '').toLowerCase().trim();
     if (s.includes('out') || s.includes('way') || s.includes('transit') || s.includes('dispatched') || s.includes('delivering')) return 0.8;
-    if (s.includes('pack')) return 0.55;
+    if (s.includes('pack') || s.includes('ready')) return 0.65;
+    if (s.includes('prepar') || s.includes('cook')) return 0.5;
     if (s.includes('accept')) return 0.35;
     if (s === 'delivered' || s === 'completed' || s.endsWith('delivered')) return 1.0;
     return 0.15; // Placed
@@ -287,11 +298,15 @@ export default function TrackOrderScreen({ route, navigation }) {
         isDelivered: false,
       };
     }
-    if (s.includes('pack') || s.includes('ready')) {
+    if (s.includes('pack') || s.includes('ready') || s.includes('prepar') || s.includes('cook')) {
       return {
-        text: isTamil ? '📦 பொருட்கள் தயார்' : '📦 Items Packed',
+        text: isRestOrder
+          ? (isTamil ? '🍳 உணவு தயாராகிறது' : '🍳 Kitchen is Preparing Food')
+          : (isTamil ? '📦 பொருட்கள் தயார்' : '📦 Items Packed'),
         mins: 15,
-        statusLabel: isTamil ? 'பேக் செய்யப்பட்டது' : 'Packed & Ready',
+        statusLabel: isRestOrder
+          ? (isTamil ? 'சமையல் நடக்கிறது' : 'Cooking in Kitchen')
+          : (isTamil ? 'பேக் செய்யப்பட்டது' : 'Packed & Ready'),
         badgeColor: '#38BDF8',
         isDelivered: false,
       };
@@ -322,7 +337,7 @@ export default function TrackOrderScreen({ route, navigation }) {
     let remaining = Math.max(2, baseTarget - elapsedMins);
     if (s.includes('out') || s.includes('way') || s.includes('transit')) {
       remaining = Math.min(remaining, 6);
-    } else if (s.includes('pack') || s.includes('ready')) {
+    } else if (s.includes('pack') || s.includes('ready') || s.includes('prepar') || s.includes('cook')) {
       remaining = Math.min(remaining, 12);
     } else if (s.includes('accept')) {
       remaining = Math.min(remaining, 16);
@@ -339,11 +354,11 @@ export default function TrackOrderScreen({ route, navigation }) {
         : `⚡ ~${remaining} mins left for delivery`,
       etaWindow: `${etaTimeString}`,
       statusLabel: s.includes('out')
-        ? (isTamil ? 'டெலிவரிக்கு புறப்பட்டது' : 'Out for Express Delivery')
-        : s.includes('pack')
-        ? (isTamil ? 'பொருட்கள் பேக் செய்யப்பட்டது' : 'Items Packed & Ready')
+        ? (isTamil ? 'டெலிவரிக்கு புறப்பட்டது' : (isRestOrder ? 'Out for Fast Delivery' : 'Out for Express Delivery'))
+        : (s.includes('pack') || s.includes('prepar') || s.includes('cook') || s.includes('ready'))
+        ? (isRestOrder ? (isTamil ? 'உணவு சமைக்கப்படுகிறது' : 'Food is being Prepared') : (isTamil ? 'பொருட்கள் பேக் செய்யப்பட்டது' : 'Items Packed & Ready'))
         : s.includes('accept')
-        ? (isTamil ? 'கடைக்காரரால் ஏற்கப்பட்டது' : 'Order Accepted by Store')
+        ? (isRestOrder ? (isTamil ? 'உணவகத்தால் ஏற்கப்பட்டது' : 'Order Accepted by Restaurant') : (isTamil ? 'கடைக்காரரால் ஏற்கப்பட்டது' : 'Order Accepted by Store'))
         : (isTamil ? 'ஆர்டர் பதிவு செய்யப்பட்டது' : 'Order Placed & Dispatched'),
       badgeColor: '#22C55E',
     };
@@ -363,37 +378,56 @@ export default function TrackOrderScreen({ route, navigation }) {
       {
         key: 'Order Placed',
         title: isTamil ? 'ஆர்டர் பெறப்பட்டது' : 'Order Placed',
-        desc: isTamil ? 'கடை உங்கள் ஆர்டரைப் பெற்றது' : 'Shop received your order request',
+        desc: isRestOrder
+          ? (isTamil ? 'உணவகம் உங்கள் உணவு ஆர்டரைப் பெற்றது' : 'Restaurant received your food order')
+          : (isTamil ? 'கடை உங்கள் ஆர்டரைப் பெற்றது' : 'Shop received your order request'),
         icon: 'receipt-outline',
       },
       {
         key: 'Accepted',
         title: isTamil ? 'ஏற்கப்பட்டது' : 'Order Accepted',
-        desc: isTamil ? 'கடைக்காரர் ஆர்டரை உறுதி செய்தார்' : 'Shop confirmed and accepted your order',
+        desc: isRestOrder
+          ? (isTamil ? 'உணவகம் ஆர்டரை உறுதி செய்தது' : 'Restaurant confirmed and accepted your order')
+          : (isTamil ? 'கடைக்காரர் ஆர்டரை உறுதி செய்தார்' : 'Shop confirmed and accepted your order'),
         icon: 'thumbs-up-outline',
       },
       {
-        key: 'Packed',
-        title: isTamil ? 'பேக் செய்யப்பட்டது' : 'Packed & Ready',
-        desc: isTamil ? 'பொருட்கள் தயாராக வைக்கப்பட்டுள்ளன' : 'Items packed securely and ready for pickup',
-        icon: 'cube-outline',
+        key: isRestOrder ? 'Preparing' : 'Packed',
+        title: isRestOrder
+          ? (isTamil ? 'உணவு தயாராகிறது' : 'Preparing & Cooking')
+          : (isTamil ? 'பேக் செய்யப்பட்டது' : 'Packed & Ready'),
+        desc: isRestOrder
+          ? (isTamil ? 'சமையலறையில் உணவு தயாரிக்கப்பட்டு வருகிறது' : 'Chef is preparing your fresh meal in the kitchen')
+          : (isTamil ? 'பொருட்கள் தயாராக வைக்கப்பட்டுள்ளன' : 'Items packed securely and ready for pickup'),
+        icon: isRestOrder ? 'restaurant-outline' : 'cube-outline',
       },
       {
         key: 'Out For Delivery',
         title: isTamil ? 'டெலிவரிக்கு புறப்பட்டது' : 'Out For Delivery',
-        desc: isTamil ? 'டெலிவரி பார்ட்னர் புறப்பட்டுவிட்டார்' : 'Delivery partner picked package from shop',
+        desc: isRestOrder
+          ? (isTamil ? 'சூடான உணவு டெலிவரிக்கு வருகிறது' : 'Delivery partner picked fresh food from restaurant')
+          : (isTamil ? 'டெலிவரி பார்ட்னர் புறப்பட்டுவிட்டார்' : 'Delivery partner picked package from shop'),
         icon: 'bicycle-outline',
       },
       {
         key: 'Delivered',
         title: isTamil ? 'டெலிவரி முடிந்தது' : 'Package Delivered',
-        desc: isTamil ? 'ஆர்டர் உங்களிடம் வெற்றிகரமாக சேர்ந்தது' : 'Order delivered successfully to your doorstep',
+        desc: isRestOrder
+          ? (isTamil ? 'சூடான உணவு உங்களுக்கு வெற்றிகரமாக வழங்கப்பட்டது' : 'Hot & fresh food delivered to your doorstep')
+          : (isTamil ? 'ஆர்டர் உங்களிடம் வெற்றிகரமாக சேர்ந்தது' : 'Order delivered successfully to your doorstep'),
         icon: 'checkmark-circle-outline',
       },
     ];
 
     const effectiveActiveStatus = currentStatus === 'Pending' ? lastStatus : currentStatus;
-    let activeIndex = statusOrder.indexOf(effectiveActiveStatus);
+    let normalizedActive = effectiveActiveStatus;
+    if (isRestOrder && (normalizedActive === 'Packed' || normalizedActive === 'Ready' || normalizedActive === 'Cooking')) {
+      normalizedActive = 'Preparing';
+    } else if (!isRestOrder && (normalizedActive === 'Preparing' || normalizedActive === 'Ready')) {
+      normalizedActive = 'Packed';
+    }
+
+    let activeIndex = statusOrder.indexOf(normalizedActive);
     if (activeIndex === -1) activeIndex = 0;
 
     const lastActiveIndex = statusOrder.indexOf(lastStatus);
@@ -422,7 +456,7 @@ export default function TrackOrderScreen({ route, navigation }) {
         current = false;
       } else {
         done = index <= activeIndex;
-        current = effectiveActiveStatus === step.key;
+        current = normalizedActive === step.key;
       }
 
       return {
@@ -485,9 +519,10 @@ export default function TrackOrderScreen({ route, navigation }) {
   // Loading State
   if (loading) {
     return (
-      <View
+      <SafeAreaView
+        edges={['top', 'bottom']}
         style={[
-          styles.centerContainer,
+          styles.safeArea,
           { backgroundColor: isDarkMode ? '#080E0A' : '#F8FAFC' },
         ]}
       >
@@ -495,33 +530,10 @@ export default function TrackOrderScreen({ route, navigation }) {
           barStyle={isDarkMode ? 'light-content' : 'dark-content'}
           backgroundColor={isDarkMode ? '#080E0A' : '#F8FAFC'}
         />
-        <View style={styles.radarWrapper}>
-          <Animated.View
-            style={[
-              styles.radarRing,
-              {
-                borderColor: theme.neonGreen,
-                transform: [{ scale: radarScaleAnim }],
-                opacity: radarOpacityAnim,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.radarCore,
-              { backgroundColor: isDarkMode ? '#111D15' : '#FFFFFF', borderColor: theme.neonGreen },
-            ]}
-          >
-            <ActivityIndicator size="small" color={theme.neonGreen} />
-          </View>
-        </View>
-        <Text style={[styles.loadingTitle, { color: theme.textWhite }]}>
-          {isTamil ? 'நேரலை ஜி.பி.எஸ் ரேடார் இணைகிறது...' : 'Connecting to Live Delivery Radar...'}
-        </Text>
-        <Text style={[styles.loadingSubtitle, { color: theme.textMuted }]}>
-          #{String(activeOrderId || routeOrderId || 'Live Order')}
-        </Text>
-      </View>
+        <ScrollView showsVerticalScrollIndicator={false}>
+          <TrackOrderSkeleton isDarkMode={isDarkMode} />
+        </ScrollView>
+      </SafeAreaView>
     );
   }
 
@@ -766,7 +778,11 @@ export default function TrackOrderScreen({ route, navigation }) {
               {[
                 { key: 'Order Placed', icon: 'receipt-outline', label: isTamil ? 'பதிவானது' : 'Placed' },
                 { key: 'Accepted', icon: 'thumbs-up-outline', label: isTamil ? 'ஏற்கப்பட்டது' : 'Accepted' },
-                { key: 'Packed', icon: 'cube-outline', label: isTamil ? 'பேக்' : 'Packed' },
+                { 
+                  key: isRestOrder ? 'Preparing' : 'Packed', 
+                  icon: isRestOrder ? 'restaurant-outline' : 'cube-outline', 
+                  label: isRestOrder ? (isTamil ? 'தயாராகிறது' : 'Cooking') : (isTamil ? 'பேக்' : 'Packed') 
+                },
                 { key: 'Out For Delivery', icon: 'bicycle-outline', label: isTamil ? 'வழியில்' : 'On the Way' },
                 { key: 'Delivered', icon: 'checkmark-circle-outline', label: isTamil ? 'சேர்ந்தது' : 'Delivered' },
               ].map((stepItem, idx) => {
@@ -827,11 +843,13 @@ export default function TrackOrderScreen({ route, navigation }) {
         {/* SECTION: STORE-SPECIFIC TIMELINE JOURNEY */}
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionTitle, { color: theme.textWhite }]}>
-            {isTamil ? 'கடைகள் & ஆர்டர் முன்னேற்றம்' : 'Store Timelines & Progress'}
+            {isRestOrder
+              ? (isTamil ? 'உணவகம் & சமையலறை முன்னேற்றம்' : 'Restaurant & Kitchen Progress')
+              : (isTamil ? 'கடைகள் & ஆர்டர் முன்னேற்றம்' : 'Store Timelines & Progress')}
           </Text>
           <View style={[styles.counterBadge, { backgroundColor: isDarkMode ? '#132018' : '#E2E8F0' }]}>
             <Text style={[styles.counterBadgeText, { color: theme.neonGreen }]}>
-              {shopsList.length} {shopsList.length === 1 ? 'Store' : 'Stores'}
+              {shopsList.length} {shopsList.length === 1 ? (isRestOrder ? 'Restaurant' : 'Store') : (isRestOrder ? 'Restaurants' : 'Stores')}
             </Text>
           </View>
         </View>
@@ -862,11 +880,11 @@ export default function TrackOrderScreen({ route, navigation }) {
                       { backgroundColor: isDarkMode ? '#16281C' : '#F0FDF4' },
                     ]}
                   >
-                    <Ionicons name="storefront-outline" size={16} color={theme.neonGreen} />
+                    <Ionicons name={isRestOrder ? "restaurant-outline" : "storefront-outline"} size={16} color={theme.neonGreen} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.shopNameTitle, { color: theme.textWhite }]} numberOfLines={1}>
-                      {shop.shopName || 'Upstage Express Store'}
+                      {shop.shopName || (isRestOrder ? 'Upstage Restaurant' : 'Upstage Express Store')}
                     </Text>
                     <Text style={[styles.shopDeliveryScopeText, { color: theme.textMuted }]}>
                       {shop.marketType === 'global'
@@ -1031,26 +1049,42 @@ export default function TrackOrderScreen({ route, navigation }) {
                   ]}
                 >
                   <Text style={[styles.shopItemsSectionTitle, { color: theme.textSecondary }]}>
-                    {isTamil ? 'ஆர்டர் செய்யப்பட்ட பொருட்கள்:' : 'Ordered Items:'}
+                    {isRestOrder
+                      ? (isTamil ? 'ஆர்டர் செய்யப்பட்ட உணவுகள்:' : 'Ordered Food Items:')
+                      : (isTamil ? 'ஆர்டர் செய்யப்பட்ட பொருட்கள்:' : 'Ordered Items:')}
                   </Text>
-                  {shop.items.map((item, itmIdx) => (
-                    <View key={item.id || itmIdx} style={styles.shopItemRow}>
-                      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={[styles.shopItemQtyBadge, { color: theme.neonGreen }]}>
-                          {item.qty || 1}x
-                        </Text>
-                        <Text style={[styles.shopItemName, { color: theme.textWhite }]} numberOfLines={1}>
-                          {item.itemName || item.name}
+                  {shop.items.map((item, itmIdx) => {
+                    const diet = String(item.dietType || item.foodType || '').toLowerCase();
+                    const isVeg = diet === 'veg';
+                    const isNonVeg = diet === 'non_veg' || diet === 'non-veg';
+                    const isEgg = diet === 'egg';
+
+                    return (
+                      <View key={item.id || itmIdx} style={styles.shopItemRow}>
+                        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          {(isVeg || isNonVeg || isEgg) && (
+                            <Text style={{ fontSize: 11 }}>
+                              {isVeg ? '🟢' : isEgg ? '🟡' : '🔴'}
+                            </Text>
+                          )}
+                          <Text style={[styles.shopItemQtyBadge, { color: theme.neonGreen }]}>
+                            {item.qty || 1}x
+                          </Text>
+                          <Text style={[styles.shopItemName, { color: theme.textWhite }]} numberOfLines={1}>
+                            {item.itemName || item.name}
+                          </Text>
+                        </View>
+                        <Text style={[styles.shopItemPrice, { color: theme.textWhite }]}>
+                          ₹{Number(item.price || 0) * Number(item.qty || 1)}
                         </Text>
                       </View>
-                      <Text style={[styles.shopItemPrice, { color: theme.textWhite }]}>
-                        ₹{Number(item.price || 0) * Number(item.qty || 1)}
-                      </Text>
-                    </View>
-                  ))}
+                    );
+                  })}
                   <View style={styles.shopSubtotalRow}>
                     <Text style={[styles.shopSubtotalLabel, { color: theme.textMuted }]}>
-                      {isTamil ? 'கடை மொத்தம்' : 'Store Subtotal'}
+                      {isRestOrder 
+                        ? (isTamil ? 'உணவக மொத்தம்' : 'Restaurant Subtotal')
+                        : (isTamil ? 'கடை மொத்தம்' : 'Store Subtotal')}
                     </Text>
                     <Text style={[styles.shopSubtotalValue, { color: theme.neonGreen }]}>
                       ₹{shop.subTotal || shop.shopTotal || orderData.totalAmount || 0}

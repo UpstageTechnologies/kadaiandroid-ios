@@ -32,30 +32,21 @@ const Stack = createStackNavigator();
 export const navigationRef = createNavigationContainerRef();
 
 export default function AppNavigator() {
-const {
-  user,
-  isLoading,
-  registrationInProgress,
-} = useContext(AuthContext);
-  const [onboardingSeen, setOnboardingSeen] = React.useState(null);
+  const {
+    user,
+    isLoading,
+    registrationInProgress,
+  } = useContext(AuthContext);
 
-  React.useEffect(() => {
-    let mounted = true;
-    AsyncStorage.getItem('onboardingSeen').then((v) => {
-      if (!mounted) return;
-      setOnboardingSeen(!!v);
-    }).catch(() => setOnboardingSeen(false));
-    return () => { mounted = false; };
-  }, []);
-useEffect(() => {
-  if (!user?.uid) return undefined;
+  useEffect(() => {
+    if (!user?.uid) return undefined;
 
-  const unsubscribeTokenRefresh =
-    NotificationService.subscribeToTokenRefresh(user.uid);
-  NotificationService.requestPermission(user.uid);
+    const unsubscribeTokenRefresh =
+      NotificationService.subscribeToTokenRefresh(user.uid);
+    NotificationService.requestPermission(user.uid);
 
-  return unsubscribeTokenRefresh;
-}, [user?.uid]);
+    return unsubscribeTokenRefresh;
+  }, [user?.uid]);
 
   if (isLoading) {
     return (
@@ -65,6 +56,10 @@ useEffect(() => {
     );
   }
 
+  const getInitialRouteName = () => {
+    return 'CustomerHome';
+  };
+
   return (
     <>
       <StatusBar
@@ -72,94 +67,64 @@ useEffect(() => {
         backgroundColor={colors.dark}
       />
 
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
-{!user || registrationInProgress ? (
+      <Stack.Navigator
+        initialRouteName={getInitialRouteName()}
+        screenOptions={{ headerShown: false }}
+      >
+        {/* Core Browsing & Shop Screens - Fully accessible in Guest Mode & Authenticated Mode */}
+        <Stack.Screen
+          name="CustomerHome"
+          component={LiquidGlassHome}
+        />
+        <Stack.Screen
+          name="LegacyCustomerHome"
+          component={CustomerHome}
+        />
+        <Stack.Screen
+          name="AIMicScreen"
+          component={AIMicScreen}
+        />
+        <Stack.Screen
+          name="ShopProductsScreen"
+          component={ShopProductsScreen}
+        />
+        <Stack.Screen
+          name="ProductDetailsScreen"
+          component={ProductDetailsScreen}
+        />
+        <Stack.Screen
+          name="CartScreen"
+          component={CartScreen}
+        />
+        <Stack.Screen
+          name="CheckoutScreen"
+          component={CheckoutScreen}
+        />
+        <Stack.Screen
+          name="OrdersScreen"
+          component={OrdersScreen}
+        />
+        <Stack.Screen
+          name="TrackOrderScreen"
+          component={TrackOrderScreen}
+        />
+        <Stack.Screen
+          name="ProfileSettingsScreen"
+          component={ProfileSettingsScreen}
+        />
+        <Stack.Screen 
+          name="LocationPickerScreen" 
+          component={LocationPickerScreen} 
+          options={{ headerShown: false }} 
+        />
 
-          // If onboardingSeen is null we are still loading the flag
-          onboardingSeen === null ? (
-            <>
-              <Stack.Screen name="Login" component={LoginScreen} />
-              <Stack.Screen name="RegisterPhone" component={RegisterPhoneScreen} />
-              <Stack.Screen name="RegisterOtp" component={RegisterOtpScreen} />
-              <Stack.Screen name="RegisterAddress" component={RegisterAddressScreen} />
-              <Stack.Screen name="RegisterDetails" component={RegisterDetailsScreen} />
-            </>
-          ) : !onboardingSeen ? (
-            <>
-              <Stack.Screen name="Onboarding" component={Onboarding} />
-              <Stack.Screen name="Login" component={LoginScreen} />
-              <Stack.Screen name="RegisterPhone" component={RegisterPhoneScreen} />
-              <Stack.Screen name="RegisterOtp" component={RegisterOtpScreen} />
-              <Stack.Screen name="RegisterAddress" component={RegisterAddressScreen} />
-              <Stack.Screen name="RegisterDetails" component={RegisterDetailsScreen} />
-            </>
-          ) : (
-            <>
-              <Stack.Screen name="Login" component={LoginScreen} />
-              <Stack.Screen name="RegisterPhone" component={RegisterPhoneScreen} />
-              <Stack.Screen name="RegisterOtp" component={RegisterOtpScreen} />
-              <Stack.Screen name="RegisterAddress" component={RegisterAddressScreen} />
-              <Stack.Screen name="RegisterDetails" component={RegisterDetailsScreen} />
-            </>
-          )
-
-        ) : (
-
-          <>
-            <Stack.Screen
-              name="CustomerHome"
-              component={LiquidGlassHome}
-            />
-            <Stack.Screen
-              name="LegacyCustomerHome"
-              component={CustomerHome}
-            />
-            <Stack.Screen
-  name="AIMicScreen"
-  component={AIMicScreen}
-/>
-            <Stack.Screen
-  name="ShopProductsScreen"
-  component={ShopProductsScreen}
-/>
-<Stack.Screen
-  name="ProductDetailsScreen"
-  component={ProductDetailsScreen}
-/>
-            <Stack.Screen
-              name="CartScreen"
-              component={CartScreen}
-            />
-
-            <Stack.Screen
-              name="CheckoutScreen"
-              component={CheckoutScreen}
-            />
-
-            <Stack.Screen
-              name="OrdersScreen"
-              component={OrdersScreen}
-            />
-
-            <Stack.Screen
-              name="TrackOrderScreen"
-              component={TrackOrderScreen}
-            />
-
-            <Stack.Screen
-              name="ProfileSettingsScreen"
-              component={ProfileSettingsScreen}
-            />
-            <Stack.Screen 
-  name="LocationPickerScreen" 
-  component={LocationPickerScreen} 
-  options={{ headerShown: false }} 
-/>
-
-          </>
-
-        )}
-
+        {/* Authentication & Registration Screens (1-Tap accessible on account operations) */}
+        <Stack.Screen name="Onboarding" component={Onboarding} />
+        <Stack.Screen name="Login" component={LoginScreen} />
+        <Stack.Screen name="RegisterPhone" component={RegisterPhoneScreen} />
+        <Stack.Screen name="RegisterOtp" component={RegisterOtpScreen} />
+        <Stack.Screen name="RegisterAddress" component={RegisterAddressScreen} />
+        <Stack.Screen name="RegisterDetails" component={RegisterDetailsScreen} />
       </Stack.Navigator>
 
       <Toast />

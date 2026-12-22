@@ -42,6 +42,10 @@ import {
 import {AuthContext} from '../context/AuthContext';
 import {ThemeContext} from '../context/ThemeContext';
 import {calculateEffectivePricing} from '../utils/pricing';
+import {
+  ProductDetailsSkeleton,
+  ProductOffersSkeleton,
+} from '../components/ui/Skeleton';
 
 const {width: SCREEN_WIDTH, height: SCREEN_HEIGHT} = Dimensions.get('window');
 
@@ -138,6 +142,19 @@ const calculateDistance = (lat1, lon1, lat2, lon2) => {
    PRODUCT DATA NORMALIZER
 ========================================================= */
 
+const POS_CLOTHING_SIZE_UNITS = new Set(['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL', 'Free Size']);
+
+const formatPosSizeLabel = (sizeVal, unitVal) => {
+  const s = String(sizeVal || '').trim();
+  const u = String(unitVal || '').trim();
+  const cleanU = u && u.toLowerCase() !== 'qty' ? u : '';
+  if (s && cleanU) {
+    if (POS_CLOTHING_SIZE_UNITS.has(cleanU)) return `Size: ${s}`;
+    return `${s} ${cleanU}`.trim();
+  }
+  return s || cleanU || '';
+};
+
 const normalizeProduct = (
   doc,
   sellerId,
@@ -165,6 +182,19 @@ const normalizeProduct = (
   const uniqueImages = [
     ...new Set(allImages),
   ];
+
+  const rawSize = String(data.size || '').trim();
+  const rawUnitType = String(data.unitType || data.unit || data.measurement || '').trim();
+  const displaySize = formatPosSizeLabel(rawSize, rawUnitType);
+  const rawVariants = Array.isArray(data.variants)
+    ? data.variants
+        .filter(v => v && String(v.name || v.label || '').trim())
+        .map(v => ({
+          name: String(v.name || v.label).trim(),
+          price: Number(v.price ?? pricing.price ?? 0),
+          size: String(v.size || '').trim(),
+        }))
+    : [];
 
   return {
     id: doc.id,
@@ -206,6 +236,14 @@ const normalizeProduct = (
       data.variant ||
       '',
 
+    variant:
+      data.variant ||
+      data.variantName ||
+      data.subName ||
+      '',
+
+    variants: rawVariants,
+
     model:
       data.model ||
       data.modelNumber ||
@@ -219,25 +257,46 @@ const normalizeProduct = (
       '',
 
     category:
-      data.category ||
       data.categoryName ||
+      data.category ||
+      '',
+
+    categoryId:
+      data.categoryId ||
       '',
 
     subcategory:
+      data.subcategoryName ||
       data.subcategory ||
       data.subCategory ||
+      '',
+
+    subcategoryId:
+      data.subcategoryId ||
       '',
 
     itemNo:
       data.itemNo ||
       data.sku ||
       data.productCode ||
+      data.barcode ||
       '',
 
+    barcode:
+      String(data.barcode || '').trim(),
+
+    hsnCode:
+      String(data.hsnCode || '').trim(),
+
+    size: rawSize,
+
+    unitType: rawUnitType,
+
+    displaySize,
+
     unit:
-      data.unit ||
-      data.measurement ||
-      '',
+      displaySize ||
+      (rawUnitType && rawUnitType.toLowerCase() !== 'qty' ? rawUnitType : ''),
 
     price: pricing.price,
 
@@ -263,36 +322,7 @@ const normalizeProduct = (
 
     isOnlineSaleEnabled: data.isOnlineSaleEnabled !== false,
 
-    rating: Number(
-      data.rating ||
-        data.averageRating ||
-        data.productRating ||
-        0,
-    ),
-
-    reviewCount: Number(
-      data.reviewCount ||
-        data.reviewsCount ||
-        0,
-    ),
-
-    images:
-      uniqueImages.length > 0
-        ? uniqueImages
-        : ['https://picsum.photos/700'],
-
-    sellerRating: Number(
-      sellerData.rating ||
-        sellerData.shopRating ||
-        sellerData.averageRating ||
-        0,
-    ),
-
-    sellerReviewCount: Number(
-      sellerData.reviewCount ||
-        sellerData.reviewsCount ||
-        0,
-    ),
+    images: uniqueImages,
 
     sellerAddress:
       sellerData.address || {},
@@ -445,8 +475,29 @@ export default function ProductDetailsScreen({
   const [selectedImage, setSelectedImage] =
     useState(0);
 
+  const [selectedVariantIndex, setSelectedVariantIndex] =
+    useState(0);
+
   const [quantity, setQuantity] =
     useState(1);
+
+  const variantOptions = useMemo(() => {
+    if (!Array.isArray(product?.variants) || product.variants.length === 0) {
+      return [];
+    }
+    return product.variants.filter(v => v && String(v.name || v.label || '').trim());
+  }, [product?.variants]);
+
+  const activeVariant = useMemo(() => {
+    if (variantOptions.length === 0) return null;
+    const clampedIdx = Math.min(selectedVariantIndex, variantOptions.length - 1);
+    return variantOptions[Math.max(0, clampedIdx)] || variantOptions[0];
+  }, [variantOptions, selectedVariantIndex]);
+
+  useEffect(() => {
+    setSelectedVariantIndex(0);
+    setSelectedImage(0);
+  }, [product?.id]);
 
   const [cart, setCart] =
     useState({});
@@ -513,16 +564,14 @@ const playCartPopAnimation = () => {
       Array.isArray(product?.images) &&
       product.images.length
     ) {
-      return product.images;
+      return product.images.filter(Boolean);
     }
 
     if (product?.img) {
       return [product.img];
     }
 
-    return [
-      'https://picsum.photos/700',
-    ];
+    return [];
   }, [product]);
 
 
@@ -992,8 +1041,12 @@ const playCartPopAnimation = () => {
      CURRENT CART ITEM
   ======================================================= */
 
-  const currentCartKey =
-    getCartKey(product);
+  const currentCartKey = useMemo(() => {
+    const baseKey = getCartKey(product);
+    if (!activeVariant?.name) return baseKey;
+    const slug = normalize(activeVariant.name).replace(/\s+/g, '_');
+    return `${baseKey}__${slug}`;
+  }, [product, activeVariant]);
 
   const currentCartItem =
     cart?.[currentCartKey];
@@ -1019,7 +1072,19 @@ const playCartPopAnimation = () => {
     const firebaseUser = authInstance.currentUser;
 
     if (!firebaseUser) {
-      navigation.navigate('Login');
+      navigation.navigate('Login', {
+        pendingAction: {
+          type: 'ADD_TO_CART',
+          product: {
+            ...offer,
+            shopId: offer.shopId || product.shopId,
+            shopName: offer.shopName || product.shopName,
+          },
+          quantity: 1,
+        },
+        returnRoute: 'ProductDetailsScreen',
+        returnParams: route.params,
+      });
       return;
     }
 
@@ -1158,15 +1223,58 @@ const playCartPopAnimation = () => {
   };
 
   /* =======================================================
+     EFFECTIVE PRICING
+  ======================================================= */
+
+  const productPricing = useMemo(() => {
+    return calculateEffectivePricing(product);
+  }, [product]);
+
+  const discountPercent = productPricing.discountPercent;
+
+  /* =======================================================
      ADD CURRENT PRODUCT
   ======================================================= */
+
+  const activeUnitPrice = useMemo(() => {
+    if (activeVariant && Number(activeVariant.price) > 0) {
+      return Number(activeVariant.price);
+    }
+    return Number(productPricing?.price ?? product?.price ?? 0);
+  }, [activeVariant, productPricing?.price, product?.price]);
 
   const handleAddToCart =
     async () => {
       const firebaseUser = authInstance.currentUser;
+      const resolvedSizeLabel = activeVariant?.size || product.displaySize || product.size || '';
+      const resolvedVariantLabel = activeVariant?.name || product.variant || product.subName || '';
+      const cartItemPayload = {
+        ...product,
+        price: activeUnitPrice,
+        salesPrice: activeUnitPrice,
+        size: product.size || '',
+        unitType: product.unitType || '',
+        displaySize: resolvedSizeLabel,
+        variant: resolvedVariantLabel,
+        selectedVariant: resolvedVariantLabel || undefined,
+        marketType: marketMode,
+        cartKey: currentCartKey,
+      };
 
       if (!firebaseUser) {
-        navigation.navigate('Login');
+        navigation.navigate('Login', {
+          pendingAction: {
+            type: 'ADD_TO_CART',
+            product: {
+              ...cartItemPayload,
+              shopId: product.shopId,
+              shopName: product.shopName,
+            },
+            quantity,
+          },
+          returnRoute: 'ProductDetailsScreen',
+          returnParams: route.params,
+        });
         return;
       }
 
@@ -1204,12 +1312,10 @@ const playCartPopAnimation = () => {
         ...cart,
 
         [currentCartKey]: {
-          ...product,
-          marketType: marketMode,
+          ...cartItemPayload,
           qty:
             existingQty +
             quantity,
-          cartKey: currentCartKey,
         },
       };
 
@@ -1265,51 +1371,6 @@ playCartPopAnimation();
           },
         );
       }, 400);
-    };
-
-
-  /* =======================================================
-     EFFECTIVE PRICING
-  ======================================================= */
-
-  const productPricing = useMemo(() => {
-    return calculateEffectivePricing(product);
-  }, [product]);
-
-  const discountPercent = productPricing.discountPercent;
-
-
-  /* =======================================================
-     RENDER STAR
-  ======================================================= */
-
-  const renderStars =
-    rating => {
-      const rounded =
-        Math.round(
-          Number(rating || 0),
-        );
-
-      return (
-        <View
-          style={styles.starsRow}
-        >
-          {[1, 2, 3, 4, 5].map(
-            star => (
-              <MaterialCommunityIcons
-                key={star}
-                name={
-                  star <= rounded
-                    ? 'star'
-                    : 'star-outline'
-                }
-                size={16}
-                color="#f59e0b"
-              />
-            ),
-          )}
-        </View>
-      );
     };
 
 
@@ -1403,55 +1464,22 @@ playCartPopAnimation();
               ) : null}
             </View>
 
-            <View
-              style={
-                styles.offerRatingRow
-              }
-            >
-              {renderStars(
-                offer.sellerRating ||
-                  offer.rating,
-              )}
-
+            {marketMode === 'local' && offer.distance < 999 ? (
               <Text
                 style={[
-                  styles.offerRatingText,
+                  styles.distanceText,
                   {
-                    color:
-                      secondaryText,
+                    color: secondaryText,
+                    marginLeft: 0,
+                    marginTop: 4,
                   },
                 ]}
               >
-                {Number(
-                  offer.sellerRating ||
-                    offer.rating ||
-                    0,
-                ).toFixed(1)}
+                {offer.distance < 0.1
+                  ? '< 100 m away'
+                  : `${offer.distance.toFixed(1)} km away`}
               </Text>
-
-              {marketMode ===
-                'local' &&
-              offer.distance <
-                999 ? (
-                <Text
-                  style={[
-                    styles.distanceText,
-                    {
-                      color:
-                        secondaryText,
-                    },
-                  ]}
-                >
-                  •{' '}
-                  {offer.distance <
-                  0.1
-                    ? '< 100 m'
-                    : `${offer.distance.toFixed(
-                        1,
-                      )} km`}
-                </Text>
-              ) : null}
-            </View>
+            ) : null}
 
             <Text
               style={[
@@ -1609,32 +1637,20 @@ playCartPopAnimation();
 
   if (!product?.id) {
     return (
-      <View
+      <SafeAreaView
+        edges={['top']}
         style={[
-          styles.centerScreen,
+          styles.container,
           {
             backgroundColor:
               pageBackground,
           },
         ]}
       >
-        <ActivityIndicator
-          size="large"
-          color="#0b9d50"
-        />
-
-        <Text
-          style={[
-            styles.loadingText,
-            {
-              color:
-                secondaryText,
-            },
-          ]}
-        >
-          Loading product...
-        </Text>
-      </View>
+        <ScrollView showsVerticalScrollIndicator={false}>
+          <ProductDetailsSkeleton isDarkMode={isDarkMode} />
+        </ScrollView>
+      </SafeAreaView>
     );
   }
 
@@ -1856,17 +1872,22 @@ playCartPopAnimation();
             },
           ]}
         >
-          <Image
-            source={{
-              uri:
-                productImages[
-                  selectedImage
-                ],
-            }}
-            style={
-              styles.mainProductImage
-            }
-          />
+          {productImages.length > 0 ? (
+            <Image
+              source={{
+                uri: productImages[selectedImage] || productImages[0],
+              }}
+              style={styles.mainProductImage}
+            />
+          ) : (
+            <View style={{ alignItems: 'center', justifyContent: 'center' }}>
+              <MaterialCommunityIcons
+                name="package-variant-closed"
+                size={72}
+                color={secondaryText}
+              />
+            </View>
+          )}
 
           {productPricing.hasDiscount && productPricing.discountBadge ? (
             <View
@@ -1880,28 +1901,6 @@ playCartPopAnimation();
                 }
               >
                 {productPricing.discountBadge}
-              </Text>
-            </View>
-          ) : null}
-
-          {product.rating >= 4.5 ? (
-            <View
-              style={
-                styles.bestSellerBadge
-              }
-            >
-              <MaterialCommunityIcons
-                name="crown"
-                size={14}
-                color="#f59e0b"
-              />
-
-              <Text
-                style={
-                  styles.bestSellerText
-                }
-              >
-                TOP RATED
               </Text>
             </View>
           ) : null}
@@ -1961,6 +1960,24 @@ playCartPopAnimation();
         <View
           style={styles.infoSection}
         >
+          {product.category || product.subcategory ? (
+            <View style={styles.categoryTrailRow}>
+              {product.category ? (
+                <View style={styles.categoryBadgePill}>
+                  <Text style={styles.categoryBadgeText}>{product.category}</Text>
+                </View>
+              ) : null}
+              {product.category && product.subcategory ? (
+                <MaterialCommunityIcons name="chevron-right" size={14} color={secondaryText} />
+              ) : null}
+              {product.subcategory ? (
+                <View style={styles.categoryBadgePill}>
+                  <Text style={styles.categoryBadgeText}>{product.subcategory}</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
           {product.brand ? (
             <Text
               style={[
@@ -1987,7 +2004,7 @@ playCartPopAnimation();
             {product.name}
           </Text>
 
-          {product.subName ? (
+          {product.subName && product.subName !== product.name ? (
             <Text
               style={[
                 styles.subName,
@@ -2014,53 +2031,63 @@ playCartPopAnimation();
               Model: {product.model}
             </Text>
           ) : null}
-
-
-          {/* Rating */}
-
-          <View
-            style={
-              styles.ratingMainRow
-            }
-          >
-            {renderStars(
-              product.rating,
-            )}
-
-            <Text
-              style={[
-                styles.ratingNumber,
-                {
-                  color:
-                    primaryText,
-                },
-              ]}
-            >
-              {Number(
-                product.rating || 0,
-              ).toFixed(1)}
-            </Text>
-
-            {product.reviewCount >
-            0 ? (
-              <Text
-                style={[
-                  styles.reviewCount,
-                  {
-                    color:
-                      secondaryText,
-                  },
-                ]}
-              >
-                (
-                {product.reviewCount.toLocaleString(
-                  'en-IN',
-                )}{' '}
-                reviews)
-              </Text>
-            ) : null}
-          </View>
         </View>
+
+        {/* =================================================
+            VARIANTS / SIZE SELECTION (From POS)
+        ================================================= */}
+
+        {variantOptions.length > 0 ? (
+          <View
+            style={[
+              styles.sectionCard,
+              {
+                backgroundColor: cardBackground,
+                borderColor: borderColor,
+                marginBottom: 8,
+              },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: primaryText, marginBottom: 10 }]}>
+              Select Variant / Size
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {variantOptions.map((variantItem, idx) => {
+                const isSelected = activeVariant?.name === variantItem.name;
+                return (
+                  <TouchableOpacity
+                    key={`${variantItem.name}-${idx}`}
+                    onPress={() => setSelectedVariantIndex(idx)}
+                    activeOpacity={0.85}
+                    style={[
+                      styles.variantChip,
+                      {
+                        borderColor: isSelected ? '#0b9d50' : borderColor,
+                        backgroundColor: isSelected ? '#ecfdf5' : cardBackground,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.variantChipName, { color: isSelected ? '#0b9d50' : primaryText }]}>
+                      {variantItem.name}
+                    </Text>
+                    {Number(variantItem.price) > 0 ? (
+                      <Text style={[styles.variantChipPrice, { color: isSelected ? '#0b9d50' : secondaryText }]}>
+                        ₹{Number(variantItem.price).toLocaleString('en-IN')}
+                      </Text>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : product.displaySize ? (
+          <View style={styles.categoryTrailRow}>
+            <View style={styles.sizeAttributePill}>
+              <MaterialCommunityIcons name="ruler" size={14} color="#0b9d50" />
+              <Text style={styles.categoryBadgeText}>{product.displaySize}</Text>
+            </View>
+          </View>
+        ) : null}
 
 
         {/* =================================================
@@ -2091,13 +2118,14 @@ playCartPopAnimation();
               >
                 ₹
                 {Number(
-                  productPricing.price || 0,
+                  activeUnitPrice || 0,
                 ).toLocaleString(
                   'en-IN',
                 )}
               </Text>
 
-              {productPricing.hasDiscount &&
+              {!activeVariant &&
+              productPricing.hasDiscount &&
               productPricing.originalPrice >
               productPricing.price ? (
                 <Text
@@ -2147,9 +2175,8 @@ playCartPopAnimation();
                 styles.stockText
               }
             >
-              {product.quantity >
-              0
-                ? 'In Stock'
+              {product.quantity > 0
+                ? `${product.quantity}${product.unitType && product.unitType !== 'Qty' ? ` ${product.unitType}` : ''} In Stock`
                 : 'Out of Stock'}
             </Text>
           </View>
@@ -2294,7 +2321,7 @@ playCartPopAnimation();
                   },
                 ]}
               >
-                Category
+                Main Category
               </Text>
 
               <Text
@@ -2307,6 +2334,95 @@ playCartPopAnimation();
                 ]}
               >
                 {product.category}
+              </Text>
+            </View>
+          ) : null}
+
+          {product.subcategory ? (
+            <View
+              style={
+                styles.specRow
+              }
+            >
+              <Text
+                style={[
+                  styles.specLabel,
+                  {
+                    color:
+                      secondaryText,
+                  },
+                ]}
+              >
+                Subcategory
+              </Text>
+
+              <Text
+                style={[
+                  styles.specValue,
+                  {
+                    color:
+                      primaryText,
+                  },
+                ]}
+              >
+                {product.subcategory}
+              </Text>
+            </View>
+          ) : null}
+
+          {product.displaySize ? (
+            <View style={styles.specRow}>
+              <Text style={[styles.specLabel, { color: secondaryText }]}>
+                Size / Pack
+              </Text>
+              <Text style={[styles.specValue, { color: primaryText }]}>
+                {product.displaySize}
+              </Text>
+            </View>
+          ) : null}
+
+          {(activeVariant?.name || product.variant) ? (
+            <View style={styles.specRow}>
+              <Text style={[styles.specLabel, { color: secondaryText }]}>
+                Variant
+              </Text>
+              <Text style={[styles.specValue, { color: primaryText }]}>
+                {activeVariant?.name || product.variant}
+              </Text>
+            </View>
+          ) : null}
+
+          {product.unitType && product.unitType !== 'Qty' ? (
+            <View style={styles.specRow}>
+              <Text style={[styles.specLabel, { color: secondaryText }]}>
+                Unit
+              </Text>
+              <Text style={[styles.specValue, { color: primaryText }]}>
+                {product.unitType}
+              </Text>
+            </View>
+          ) : null}
+
+          {Number.isFinite(product.quantity) ? (
+            <View style={styles.specRow}>
+              <Text style={[styles.specLabel, { color: secondaryText }]}>
+                Availability
+              </Text>
+              <Text style={[styles.specValue, { color: product.quantity > 0 ? '#0b9d50' : '#dc2626' }]}>
+                {product.quantity > 0
+                  ? `${product.quantity}${product.unitType && product.unitType !== 'Qty' ? ` ${product.unitType}` : ''} available`
+                  : 'Out of Stock'}
+              </Text>
+            </View>
+          ) : null}
+
+          {product.hsnCode ? (
+            <View style={styles.specRow}>
+              <Text style={[styles.specLabel, { color: secondaryText }]}>
+                HSN Code
+              </Text>
+              <Text style={[styles.specValue, { color: primaryText }]}>
+                {product.hsnCode}
               </Text>
             </View>
           ) : null}
@@ -2326,7 +2442,7 @@ playCartPopAnimation();
                   },
                 ]}
               >
-                Product Code
+                SKU / Barcode
               </Text>
 
               <Text
@@ -2339,38 +2455,6 @@ playCartPopAnimation();
                 ]}
               >
                 {product.itemNo}
-              </Text>
-            </View>
-          ) : null}
-
-          {product.unit ? (
-            <View
-              style={
-                styles.specRow
-              }
-            >
-              <Text
-                style={[
-                  styles.specLabel,
-                  {
-                    color:
-                      secondaryText,
-                  },
-                ]}
-              >
-                Unit
-              </Text>
-
-              <Text
-                style={[
-                  styles.specValue,
-                  {
-                    color:
-                      primaryText,
-                  },
-                ]}
-              >
-                {product.unit}
               </Text>
             </View>
           ) : null}
@@ -2562,28 +2646,7 @@ playCartPopAnimation();
 
 
           {loadingOffers ? (
-            <View
-              style={
-                styles.offerLoading
-              }
-            >
-              <ActivityIndicator
-                size="small"
-                color="#0b9d50"
-              />
-
-              <Text
-                style={[
-                  styles.offerLoadingText,
-                  {
-                    color:
-                      secondaryText,
-                  },
-                ]}
-              >
-                Finding other shops...
-              </Text>
-            </View>
+            <ProductOffersSkeleton isDarkMode={isDarkMode} count={2} />
           ) : offers.length ===
             0 ? (
             <View
@@ -2966,27 +3029,59 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
-  ratingMainRow: {
+  categoryTrailRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 11,
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
   },
 
-  starsRow: {
+  categoryBadgePill: {
+    backgroundColor: '#ecfdf5',
+    borderColor: '#a7f3d0',
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+
+  sizeAttributePill: {
     flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#ecfdf5',
+    borderColor: '#a7f3d0',
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+
+  categoryBadgeText: {
+    color: '#065f46',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  variantChip: {
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    minWidth: 76,
     alignItems: 'center',
   },
 
-  ratingNumber: {
+  variantChipName: {
     fontSize: 13,
-    fontWeight: '900',
-    marginLeft: 6,
+    fontWeight: '800',
   },
 
-  reviewCount: {
-    fontSize: 12,
-    fontWeight: '500',
-    marginLeft: 4,
+  variantChipPrice: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 2,
   },
 
   priceCard: {
@@ -3242,18 +3337,6 @@ const styles = StyleSheet.create({
     color: '#0b9d50',
     fontSize: 7,
     fontWeight: '900',
-  },
-
-  offerRatingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 5,
-  },
-
-  offerRatingText: {
-    fontSize: 10,
-    fontWeight: '800',
-    marginLeft: 4,
   },
 
   distanceText: {

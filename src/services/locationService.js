@@ -391,7 +391,7 @@ export function getSellerCoordinates(data) {
     lon <= 180 &&
     !(lat === 0 && lon === 0)
   ) {
-    return { lat, lon };
+    return { lat, lon, latitude: lat, longitude: lon, isCityFallback: false };
   }
 
   // Fallback: If seller lacks explicit numeric coordinates, resolve via their city or address text
@@ -408,11 +408,13 @@ export function getSellerCoordinates(data) {
   const cleanCity = rawCity.trim().toLowerCase();
   if (cleanCity) {
     if (CITY_COORDINATES[cleanCity]) {
-      return { lat: CITY_COORDINATES[cleanCity].lat, lon: CITY_COORDINATES[cleanCity].lon };
+      const cLat = CITY_COORDINATES[cleanCity].lat;
+      const cLon = CITY_COORDINATES[cleanCity].lon;
+      return { lat: cLat, lon: cLon, latitude: cLat, longitude: cLon, isCityFallback: true };
     }
     for (const [k, coords] of Object.entries(CITY_COORDINATES)) {
       if (cleanCity.includes(k)) {
-        return { lat: coords.lat, lon: coords.lon };
+        return { lat: coords.lat, lon: coords.lon, latitude: coords.lat, longitude: coords.lon, isCityFallback: true };
       }
     }
   }
@@ -476,9 +478,167 @@ export function getCoordinatesForAreaOrCity(cityName, districtName, stateName, s
 }
 
 // Normalize address payload ensuring high accuracy coordinates and valid fields
+const ACTIVE_LOCATION_KEY = '@kadai_active_address';
+const SAVED_ADDRESSES_LOCAL_KEY = '@kadai_saved_addresses_local';
+
+const toCleanText = val => (typeof val === 'string' ? val.trim() : '');
+
+export function isValidCoordinates(lat, lon) {
+  const nLat = Number(lat);
+  const nLon = Number(lon);
+  return (
+    lat !== null &&
+    lat !== undefined &&
+    lon !== null &&
+    lon !== undefined &&
+    lat !== '' &&
+    lon !== '' &&
+    Number.isFinite(nLat) &&
+    Number.isFinite(nLon) &&
+    nLat >= -90 &&
+    nLat <= 90 &&
+    nLon >= -180 &&
+    nLon <= 180 &&
+    !(nLat === 0 && nLon === 0)
+  );
+}
+
+export function isValidConfirmedLocation(addr) {
+  if (!addr || typeof addr !== 'object') return false;
+  if (addr.id === 'loc_default_padanthal' || addr.isFallbackDefault === true) return false;
+  if (addr.isConfirmed === false) return false;
+  const lat = addr.lat ?? addr.latitude ?? addr.coords?.latitude;
+  const lon = addr.lon ?? addr.lng ?? addr.longitude ?? addr.coords?.longitude;
+  if (!isValidCoordinates(lat, lon)) return false;
+  const hasPlace = Boolean(
+    toCleanText(addr.city) ||
+      toCleanText(addr.area) ||
+      toCleanText(addr.street) ||
+      toCleanText(addr.formattedAddress) ||
+      toCleanText(addr.fullAddress)
+  );
+  return hasPlace;
+}
+
+export function isAddressComplete(addr) {
+  if (!addr || typeof addr !== 'object') return false;
+  if (!isValidConfirmedLocation(addr)) return false;
+  const hasStreetOrArea = Boolean(
+    toCleanText(addr.completeAddress) || toCleanText(addr.street) || toCleanText(addr.area)
+  );
+  const hasCity = Boolean(toCleanText(addr.city));
+  const hasState = Boolean(toCleanText(addr.state));
+  const pin = toCleanText(addr.pincode || '').replace(/\D/g, '');
+  return hasStreetOrArea && hasCity && hasState && pin.length >= 6;
+}
+
+export function normalizeAddressTag(tag) {
+  const clean = toCleanText(tag);
+  if (!clean) return 'Home';
+  const lower = clean.toLowerCase();
+  if (lower === 'home' || lower === 'வீடு') return 'Home';
+  if (lower === 'office' || lower === 'work' || lower === 'அலுவலகம்') return 'Office';
+  if (lower === 'other' || lower === 'others' || lower === 'மற்றவை') return 'Other';
+  return clean;
+}
+
+export function buildAddressDedupeKey(addr = {}) {
+  const streetPart = toCleanText(addr.completeAddress || addr.doorNumber || addr.street || addr.area).toLowerCase();
+  const cityPart = toCleanText(addr.city).toLowerCase();
+  const pinPart = toCleanText(addr.pincode).replace(/\s+/g, '');
+  const tagPart = normalizeAddressTag(addr.customLabel || addr.tag || addr.locationType).toLowerCase();
+  return `${streetPart}_${cityPart}_${pinPart}_${tagPart}`;
+}
+
+export function isShopWithinRadius(customerLoc, sellerData, radiusKm = 3) {
+  if (!customerLoc || !sellerData) {
+    return { eligible: false, distanceKm: null, matchType: 'none' };
+  }
+  const cLat = Number(customerLoc.lat ?? customerLoc.latitude);
+  const cLon = Number(customerLoc.lon ?? customerLoc.lng ?? customerLoc.longitude);
+  const sCoords = getSellerCoordinates(sellerData);
+  const sLat = sCoords?.lat ?? sCoords?.latitude;
+  const sLon = sCoords?.lon ?? sCoords?.longitude;
+
+  if (isValidCoordinates(cLat, cLon) && isValidCoordinates(sLat, sLon) && !sCoords?.isCityFallback) {
+    const dist = calculateDistance(cLat, cLon, sLat, sLon);
+    if (typeof dist === 'number' && !isNaN(dist)) {
+      const rounded = Number(dist.toFixed(1));
+      return {
+        eligible: dist <= radiusKm,
+        distanceKm: rounded,
+        matchType: 'distance',
+      };
+    }
+  }
+
+  // Fallback city/area match when seller lacks stored coordinates
+  const norm = val =>
+    String(val || '')
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]/g, '');
+
+  const cCity = norm(customerLoc.city || customerLoc.district);
+  const cArea = norm(customerLoc.area || customerLoc.street);
+  const sCity = norm(
+    sellerData.city ||
+      sellerData.address?.city ||
+      sellerData.storeAddress?.city ||
+      sellerData.businessCity ||
+      sellerData.storeCity ||
+      sellerData.district ||
+      sellerData.address?.district
+  );
+  const sArea = norm(sellerData.area || sellerData.address?.area || sellerData.address?.street);
+
+  if (cCity && sCity) {
+    const cityMatch = sCity === cCity || sCity.includes(cCity) || cCity.includes(sCity);
+    if (cityMatch) {
+      if (cArea && sArea) {
+        const areaMatch = sArea === cArea || sArea.includes(cArea) || cArea.includes(sArea);
+        return { eligible: areaMatch || cityMatch, distanceKm: null, matchType: 'city_area' };
+      }
+      return { eligible: true, distanceKm: null, matchType: 'city' };
+    }
+  }
+
+  return { eligible: false, distanceKm: null, matchType: 'none' };
+}
+
 export function normalizeAddressPayload(addr) {
   if (!addr || typeof addr !== 'object') {
-    return { ...DEFAULT_USER_LOCATION };
+    return {
+      id: `addr_${Date.now()}`,
+      tag: 'Home',
+      locationType: 'Home',
+      doorNumber: '',
+      completeAddress: '',
+      street: '',
+      area: '',
+      subLocality: '',
+      city: '',
+      district: '',
+      state: '',
+      pincode: '',
+      country: 'India',
+      lat: null,
+      lon: null,
+      latitude: null,
+      longitude: null,
+      hasPin: false,
+      googleMapsLink: '',
+      formattedAddress: '',
+      fullAddress: '',
+      isDefault: false,
+      isConfirmed: false,
+      receiverName: '',
+      receiverPhone: '',
+    };
+  }
+
+  if (addr.id === 'loc_default_padanthal' || addr.isFallbackDefault === true) {
+    return { ...DEFAULT_USER_LOCATION, ...addr, isFallbackDefault: true, isConfirmed: false };
   }
 
   // 1. Extract raw coordinates across all known aliases
@@ -502,15 +662,13 @@ export function normalizeAddressPayload(addr) {
     addr.address?.lng ??
     addr.address?.longitude;
 
-  let lat = Number(rawLat);
-  let lon = Number(rawLon);
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
 
-  // 2. Identify city/area keywords to verify coordinates if needed
   const rawCity =
-    (typeof addr.city === 'string' && addr.city) ||
-    (typeof addr.district === 'string' && addr.district) ||
-    (typeof addr.area === 'string' && addr.area) ||
-    (typeof addr.address?.city === 'string' && addr.address.city) ||
+    toCleanText(addr.city) ||
+    toCleanText(addr.address?.city) ||
+    toCleanText(addr.district) ||
     '';
 
   const cleanCity = rawCity.trim().toLowerCase();
@@ -527,93 +685,89 @@ export function normalizeAddressPayload(addr) {
     }
   }
 
-  // 3. Resolve coordinates safely based on pin selection
-  const isCoordsValid =
-    Number.isFinite(lat) &&
-    Number.isFinite(lon) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lon >= -180 &&
-    lon <= 180 &&
-    !(lat === 0 && lon === 0);
+  // 2. Resolve coordinates strictly without fake defaults
+  const coordsValid = isValidCoordinates(rawLat, rawLon);
 
   let finalLat = null;
   let finalLon = null;
   let finalHasPin = false;
-  let finalGoogleMapsLink = (addr.googleMapsLink && String(addr.googleMapsLink).trim()) || '';
+  let finalGoogleMapsLink = toCleanText(addr.googleMapsLink);
 
-  // Explicit check for whether pin was chosen / active
-  if (addr.hasPin === true || (isCoordsValid && addr.hasPin !== false && (finalGoogleMapsLink || addr.locationSource === 'map' || addr.locationSource === 'gps'))) {
-    finalLat = isCoordsValid ? lat : (matchedCityCoords ? matchedCityCoords.lat : DEFAULT_USER_LOCATION.lat);
-    finalLon = isCoordsValid ? lon : (matchedCityCoords ? matchedCityCoords.lon : DEFAULT_USER_LOCATION.lon);
-    finalHasPin = true;
-    if (!finalGoogleMapsLink && Number.isFinite(finalLat) && Number.isFinite(finalLon)) {
-      finalGoogleMapsLink = `https://www.google.com/maps?q=${finalLat},${finalLon}`;
-    }
-  } else if (addr.hasPin === false || addr.lat === null || addr.lon === null) {
-    // Customer explicitly skipped or cleared pin
+  if (addr.hasPin === false && !coordsValid) {
     finalLat = null;
     finalLon = null;
     finalHasPin = false;
     finalGoogleMapsLink = '';
-  } else if (isCoordsValid && addr.hasPin !== false) {
-    // Existing address with valid coordinates
+  } else if (coordsValid) {
     finalLat = lat;
     finalLon = lon;
+    finalHasPin = addr.hasPin !== false;
+    if (!finalGoogleMapsLink) {
+      finalGoogleMapsLink = `https://www.google.com/maps?q=${finalLat},${finalLon}`;
+    }
+  } else if (addr.hasPin === true && matchedCityCoords) {
+    finalLat = matchedCityCoords.lat;
+    finalLon = matchedCityCoords.lon;
     finalHasPin = true;
     if (!finalGoogleMapsLink) {
       finalGoogleMapsLink = `https://www.google.com/maps?q=${finalLat},${finalLon}`;
     }
-  } else if (addr.id === 'loc_default_padanthal') {
-    finalLat = DEFAULT_USER_LOCATION.lat;
-    finalLon = DEFAULT_USER_LOCATION.lon;
-    finalHasPin = true;
-    finalGoogleMapsLink = `https://www.google.com/maps?q=${finalLat},${finalLon}`;
-  } else {
-    // No pin and no coordinates provided
-    finalLat = null;
-    finalLon = null;
-    finalHasPin = false;
-    finalGoogleMapsLink = '';
   }
 
-  const resolvedTag = (addr.tag || addr.locationType || 'Home').trim();
-  const resolvedCity = (addr.city ? String(addr.city).trim() : (matchedCityCoords?.district || 'Sattur'));
-  const resolvedDistrict = (addr.district ? String(addr.district).trim() : (matchedCityCoords?.district || 'Virudhunagar'));
-  const resolvedState = (addr.state ? String(addr.state).trim() : (matchedCityCoords?.state || 'Tamil Nadu'));
-  const resolvedArea = (addr.area || addr.street || resolvedCity).trim();
-  const resolvedLandmark = (addr.landmark || '').trim();
-  const resolvedStreet = (addr.street || resolvedArea).trim();
+  const rawTag = toCleanText(addr.tag || addr.locationType || 'Home');
+  const resolvedTag = normalizeAddressTag(rawTag);
+  const resolvedCustomLabel = toCleanText(addr.customLabel);
+  const resolvedDoorNumber = toCleanText(
+    addr.doorNumber || addr.houseNo || addr.flatNo || addr.doorNo || addr.building || ''
+  );
+  const resolvedComplete = toCleanText(addr.completeAddress || resolvedDoorNumber);
+  const resolvedCity = toCleanText(addr.city);
+  const resolvedDistrict = toCleanText(addr.district);
+  const resolvedState = toCleanText(addr.state);
+  const resolvedSubLocality = toCleanText(addr.subLocality || addr.sublocality || addr.neighbourhood || '');
+  const resolvedArea = toCleanText(addr.area || resolvedSubLocality || addr.street);
+  const resolvedLandmark = toCleanText(addr.landmark);
+  const resolvedStreet = toCleanText(addr.street || resolvedArea);
+  const resolvedPincode = toCleanText(addr.pincode || addr.postcode);
+  const resolvedCountry = toCleanText(addr.country) || 'India';
 
   const parts = [
-    addr.completeAddress,
-    resolvedStreet,
+    resolvedDoorNumber && resolvedDoorNumber !== resolvedComplete ? resolvedDoorNumber : null,
+    resolvedComplete || null,
+    resolvedStreet && resolvedStreet !== resolvedComplete ? resolvedStreet : null,
+    resolvedArea && resolvedArea !== resolvedStreet ? resolvedArea : null,
+    resolvedSubLocality && resolvedSubLocality !== resolvedArea ? resolvedSubLocality : null,
     resolvedLandmark || null,
-    resolvedCity,
-    resolvedDistrict,
-    resolvedState,
-    addr.pincode,
+    resolvedCity || null,
+    resolvedDistrict && resolvedDistrict !== resolvedCity ? resolvedDistrict : null,
+    resolvedState || null,
+    resolvedPincode || null,
+    resolvedCountry || null,
   ].filter(Boolean);
 
   const formattedAddress =
-    addr.formattedAddress ||
-    addr.fullAddress ||
-    (parts.length > 0 ? parts.join(', ') : `${resolvedStreet}, ${resolvedCity}, ${resolvedState}`);
+    toCleanText(addr.formattedAddress) ||
+    toCleanText(addr.fullAddress) ||
+    parts.join(', ');
 
   return {
     ...addr,
     id: addr.id || `addr_${Date.now()}`,
     tag: resolvedTag,
     locationType: resolvedTag,
-    label: addr.label || `${resolvedTag} (${resolvedCity})`,
+    customLabel: resolvedCustomLabel,
+    label: toCleanText(addr.label) || `${resolvedTag}${resolvedCity ? ` (${resolvedCity})` : ''}`,
+    doorNumber: resolvedDoorNumber,
+    completeAddress: resolvedComplete,
     area: resolvedArea,
+    subLocality: resolvedSubLocality,
     landmark: resolvedLandmark,
     street: resolvedStreet,
     city: resolvedCity,
     district: resolvedDistrict,
     state: resolvedState,
-    pincode: addr.pincode || (matchedCityCoords ? '626001' : '626203'),
-    country: addr.country || 'India',
+    pincode: resolvedPincode,
+    country: resolvedCountry,
     lat: finalLat,
     lon: finalLon,
     latitude: finalLat,
@@ -622,16 +776,100 @@ export function normalizeAddressPayload(addr) {
     googleMapsLink: finalGoogleMapsLink,
     formattedAddress,
     fullAddress: formattedAddress,
-    receiverName: addr.receiverName || 'Customer',
-    receiverPhone: addr.receiverPhone || '9442461428',
+    isDefault: Boolean(addr.isDefault),
+    isConfirmed: addr.isConfirmed !== false && Boolean(finalLat !== null && finalLon !== null && formattedAddress),
+    receiverName: toCleanText(addr.receiverName),
+    receiverPhone: toCleanText(addr.receiverPhone),
   };
 }
 
-// Reverse geocode latitude and longitude to readable address
+// Parse raw Nominatim address object cleanly without hallucinating missing fields
+function extractStructuredAddress(payload = {}, lat = null, lon = null) {
+  const address = payload.address || {};
+  const doorNumber = [address.house_number, address.building]
+    .filter(Boolean)
+    .join(', ')
+    .trim();
+  const street = (
+    address.road ||
+    address.pedestrian ||
+    address.footway ||
+    address.path ||
+    ''
+  ).trim();
+  const subLocality = (
+    address.neighbourhood ||
+    address.quarter ||
+    address.hamlet ||
+    ''
+  ).trim();
+  const area = (
+    address.suburb ||
+    address.residential ||
+    address.locality ||
+    subLocality ||
+    address.village ||
+    ''
+  ).trim();
+  const city = (
+    address.city ||
+    address.town ||
+    address.village ||
+    address.municipality ||
+    address.city_district ||
+    ''
+  ).trim();
+  const district = (
+    address.state_district ||
+    address.county ||
+    address.district ||
+    ''
+  ).trim();
+  const state = (
+    address.state ||
+    address.region ||
+    address.province ||
+    ''
+  ).trim();
+  const pincode = (address.postcode || '').trim();
+  const country = (address.country || address.country_name || '').trim();
+  const fullAddress = (payload.display_name || '').trim();
+
+  const parts = [
+    doorNumber || null,
+    street || null,
+    area && area !== street ? area : null,
+    subLocality && subLocality !== area ? subLocality : null,
+    city || null,
+    district && district !== city ? district : null,
+    state || null,
+    pincode || null,
+    country || null,
+  ].filter(Boolean);
+
+  return {
+    doorNumber,
+    completeAddress: doorNumber || '',
+    street,
+    area: area || street || city,
+    subLocality,
+    city,
+    district,
+    state,
+    pincode,
+    country: country || 'India',
+    fullAddress: fullAddress || parts.join(', '),
+    formattedAddress: parts.join(', ') || fullAddress,
+    lat: Number.isFinite(Number(lat)) ? Number(lat) : null,
+    lon: Number.isFinite(Number(lon)) ? Number(lon) : null,
+  };
+}
+
+// Reverse geocode latitude and longitude to readable structured address
 export async function reverseGeocodeLocation(lat, lon) {
   const nLat = Number(lat);
   const nLon = Number(lon);
-  if (!Number.isFinite(nLat) || !Number.isFinite(nLon)) {
+  if (!isValidCoordinates(nLat, nLon)) {
     return null;
   }
 
@@ -641,7 +879,7 @@ export async function reverseGeocodeLocation(lat, lon) {
     )}&lon=${encodeURIComponent(nLon)}&addressdetails=1&zoom=18`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 7000);
 
     const response = await fetch(url, {
       signal: controller.signal,
@@ -656,44 +894,111 @@ export async function reverseGeocodeLocation(lat, lon) {
     const payload = await response.json();
     if (!payload || payload.error) return null;
 
-    const address = payload.address || {};
-    const country = (address.country || address.country_name || 'India').trim();
-    const state = (address.state || address.region || address.province || 'Tamil Nadu').trim();
-    const district = (address.county || address.district || address.state_district || 'Virudhunagar').trim();
-    const city = (address.city || address.town || address.village || address.municipality || 'Sattur').trim();
-    const area = (
-      address.suburb ||
-      address.neighbourhood ||
-      address.quarter ||
-      address.residential ||
-      address.locality ||
-      address.road ||
-      city ||
-      'Padanthal'
-    ).trim();
-    const street = (address.road || area).trim();
-    const pincode = (address.postcode || '').trim();
-    const fullAddress = (payload.display_name || '').trim();
-
-    const parts = [street, area !== street ? area : null, city, district, state, pincode].filter(Boolean);
-
-    return {
-      country,
-      state,
-      district,
-      city,
-      area,
-      street,
-      pincode,
-      fullAddress: fullAddress || parts.join(', '),
-      formattedAddress: parts.join(', '),
-      lat: nLat,
-      lon: nLon,
-    };
+    return extractStructuredAddress(payload, nLat, nLon);
   } catch (error) {
     console.log('Reverse geocode note:', error?.message);
     return null;
   }
+}
+
+// Search Blinkit-style address suggestions (Nominatim autocomplete + local city/area index)
+export async function searchAddressSuggestions(queryText) {
+  const q = toCleanText(queryText);
+  if (q.length < 2) return [];
+
+  const results = [];
+  const seenKeys = new Set();
+
+  const lowerQ = q.toLowerCase();
+  for (const [cityKey, areas] of Object.entries(CITY_POPULAR_AREAS)) {
+    const cityCoords = CITY_COORDINATES[cityKey] || {};
+    for (const areaObj of areas) {
+      const hay = `${areaObj.name} ${cityKey} ${areaObj.pincode || ''}`.toLowerCase();
+      if (hay.includes(lowerQ)) {
+        const key = `${areaObj.name}_${cityKey}_${areaObj.pincode || ''}`.toLowerCase();
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          const capCity = cityKey.replace(/\b\w/g, c => c.toUpperCase());
+          results.push({
+            id: `local_${key.replace(/[^a-z0-9]/g, '_')}`,
+            title: areaObj.name,
+            subtitle: `${capCity}${cityCoords.state ? `, ${cityCoords.state}` : ''}${areaObj.pincode ? ` - ${areaObj.pincode}` : ''}`,
+            doorNumber: '',
+            street: areaObj.name,
+            area: areaObj.name,
+            subLocality: areaObj.name,
+            city: capCity,
+            district: cityCoords.district || '',
+            state: cityCoords.state || '',
+            pincode: areaObj.pincode || '',
+            country: 'India',
+            lat: areaObj.lat,
+            lon: areaObj.lon,
+            formattedAddress: `${areaObj.name}, ${capCity}${cityCoords.state ? `, ${cityCoords.state}` : ''}${areaObj.pincode ? `, ${areaObj.pincode}` : ''}`,
+            source: 'directory',
+          });
+        }
+      }
+    }
+  }
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=in&limit=8&q=${encodeURIComponent(
+      q
+    )}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'KadaiApp/1.0',
+      },
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        data.forEach((item, idx) => {
+          const lat = parseFloat(item.lat);
+          const lon = parseFloat(item.lon);
+          if (!isValidCoordinates(lat, lon)) return;
+          const structured = extractStructuredAddress(item, lat, lon);
+          const title =
+            structured.street ||
+            structured.area ||
+            structured.city ||
+            (item.name || '').trim() ||
+            q;
+          const subtitle = [
+            structured.area && structured.area !== title ? structured.area : null,
+            structured.city && structured.city !== title ? structured.city : null,
+            structured.district && structured.district !== structured.city ? structured.district : null,
+            structured.state || null,
+            structured.pincode || null,
+          ]
+            .filter(Boolean)
+            .join(', ');
+          const dedupe = `${title}_${structured.city}_${structured.pincode}`.toLowerCase();
+          if (!seenKeys.has(dedupe)) {
+            seenKeys.add(dedupe);
+            results.push({
+              id: `osm_${item.place_id || idx}`,
+              title,
+              subtitle: subtitle || item.display_name || '',
+              ...structured,
+              source: 'nominatim',
+            });
+          }
+        });
+      }
+    }
+  } catch (err) {
+    console.log('searchAddressSuggestions note:', err?.message);
+  }
+
+  return results.slice(0, 10);
 }
 
 
@@ -1627,15 +1932,18 @@ export async function requestLocationPermission() {
   }
 }
 
-// Detect User's Current GPS Location and Reverse-Geocode
+// Detect User's Current High-Accuracy GPS Location without falling back to fake defaults
 export function detectUserLocation(onProgress = null) {
   return new Promise(async resolve => {
     try {
       const hasPermission = await requestLocationPermission();
       if (!hasPermission) {
-        // Fall back to cached or default location
-        const cached = await getCachedLocation();
-        return resolve(cached || DEFAULT_USER_LOCATION);
+        return resolve({
+          success: false,
+          errorCode: 'PERMISSION_DENIED',
+          errorMessage: 'Location permission was denied. Enable GPS permission or enter your address manually.',
+          location: null,
+        });
       }
 
       if (onProgress) onProgress('locating');
@@ -1645,100 +1953,293 @@ export function detectUserLocation(onProgress = null) {
           const lat = Number(position?.coords?.latitude);
           const lon = Number(position?.coords?.longitude);
 
-          if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-            const cached = await getCachedLocation();
-            return resolve(cached || DEFAULT_USER_LOCATION);
+          if (!isValidCoordinates(lat, lon)) {
+            return resolve({
+              success: false,
+              errorCode: 'UNAVAILABLE',
+              errorMessage: 'Unable to obtain valid GPS coordinates. Please try again or pick on map.',
+              location: null,
+            });
           }
 
           if (onProgress) onProgress('resolving');
           const resolved = await reverseGeocodeLocation(lat, lon);
 
-          const finalLocation = {
+          const finalLocation = normalizeAddressPayload({
             id: `loc_${Date.now()}`,
             tag: 'Home',
             locationType: 'Home',
-            area: resolved?.area || 'Padanthal',
-            street: resolved?.street || resolved?.area || 'Padanthal',
-            city: resolved?.city || 'Sattur',
-            district: resolved?.district || 'Virudhunagar',
-            state: resolved?.state || 'Tamil Nadu',
-            pincode: resolved?.pincode || '626203',
+            doorNumber: resolved?.doorNumber || '',
+            completeAddress: resolved?.completeAddress || '',
+            area: resolved?.area || '',
+            subLocality: resolved?.subLocality || '',
+            street: resolved?.street || '',
+            city: resolved?.city || '',
+            district: resolved?.district || '',
+            state: resolved?.state || '',
+            pincode: resolved?.pincode || '',
             country: resolved?.country || 'India',
             lat,
             lon,
+            hasPin: true,
             formattedAddress:
               resolved?.formattedAddress ||
               resolved?.fullAddress ||
-              `${resolved?.area || 'Padanthal'}, ${resolved?.city || 'Sattur'}, ${resolved?.state || 'Tamil Nadu'}`,
+              `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+            fullAddress:
+              resolved?.fullAddress ||
+              resolved?.formattedAddress ||
+              `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+            locationSource: 'gps',
             isGps: true,
+            isConfirmed: false, // Must be confirmed explicitly by user before locking
+            geocodeMissingFields: !resolved,
             timestamp: new Date().toISOString(),
-          };
+          });
 
-          // Cache for instant cold start
-          await AsyncStorage.setItem('@kadai_active_address', JSON.stringify(finalLocation));
-          resolve(finalLocation);
+          resolve({
+            success: true,
+            location: finalLocation,
+            geocodeMissingFields: !resolved,
+          });
         },
-        async error => {
-          console.log('Geolocation getCurrentPosition note:', error?.message);
-          const cached = await getCachedLocation();
-          resolve(cached || DEFAULT_USER_LOCATION);
+        error => {
+          console.log('Geolocation getCurrentPosition note:', error?.code, error?.message);
+          let errorCode = 'UNAVAILABLE';
+          let errorMessage = 'Could not detect GPS location. Please try again or enter your address manually.';
+          if (error?.code === 1) {
+            errorCode = 'PERMISSION_DENIED';
+            errorMessage = 'Location permission denied. Please allow location access or choose address manually.';
+          } else if (error?.code === 2 || error?.code === 5) {
+            errorCode = 'GPS_DISABLED';
+            errorMessage = 'Device GPS is turned off or unavailable. Turn on GPS or select location manually.';
+          } else if (error?.code === 3) {
+            errorCode = 'TIMEOUT';
+            errorMessage = 'GPS request timed out. Move to an open area, retry, or search your address manually.';
+          }
+          resolve({
+            success: false,
+            errorCode,
+            errorMessage,
+            location: null,
+          });
         },
         {
           enableHighAccuracy: true,
-          timeout: 8000,
-          maximumAge: 120000,
+          timeout: 15000,
+          maximumAge: 10000,
+          forceRequestLocation: true,
+          showLocationDialog: true,
         }
       );
     } catch (e) {
       console.log('detectUserLocation error:', e?.message);
-      const cached = await getCachedLocation();
-      resolve(cached || DEFAULT_USER_LOCATION);
+      resolve({
+        success: false,
+        errorCode: 'UNAVAILABLE',
+        errorMessage: e?.message || 'Unable to detect GPS location.',
+        location: null,
+      });
     }
   });
 }
 
-// Retrieve Cached Location from AsyncStorage
+// Retrieve Confirmed Active Cached Location from AsyncStorage (null if unset or fake default)
 export async function getCachedLocation() {
   try {
-    const raw = await AsyncStorage.getItem('@kadai_active_address');
+    const raw = await AsyncStorage.getItem(ACTIVE_LOCATION_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed) {
-        return normalizeAddressPayload(parsed);
+        const normalized = normalizeAddressPayload(parsed);
+        if (isValidConfirmedLocation(normalized)) {
+          return normalized;
+        }
       }
     }
   } catch (e) {}
   return null;
 }
 
-// Save an active location to AsyncStorage and Firestore
-export async function saveActiveLocation(userId, addressData) {
+// Merge saved addresses list cleanly without duplicates
+function upsertLocalAddressList(existingList = [], payload) {
+  const dedupeKey = buildAddressDedupeKey(payload);
+  const filtered = (Array.isArray(existingList) ? existingList : []).filter(item => {
+    if (item.id && payload.id && item.id === payload.id) return false;
+    if (dedupeKey && buildAddressDedupeKey(item) === dedupeKey) return false;
+    return true;
+  });
+  const mapped = payload.isDefault
+    ? filtered.map(item => ({ ...item, isDefault: false }))
+    : filtered;
+  return [payload, ...mapped].slice(0, 20);
+}
+
+// Save the customer's initial GPS / confirmed default location on first setup without losing it later
+export async function saveInitialUserLocation(userId, locationData) {
   try {
-    const normalized = normalizeAddressPayload(addressData);
+    const normalized = normalizeAddressPayload({
+      ...locationData,
+      id: locationData?.id || 'initial_location',
+      isDefault: true,
+      isInitialLocation: true,
+      isConfirmed: true,
+      confirmedAt: locationData?.confirmedAt || new Date().toISOString(),
+    });
     const payload = {
       ...normalized,
+      isDefault: true,
+      isInitialLocation: true,
+      isConfirmed: true,
       timestamp: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    await AsyncStorage.setItem('@kadai_active_address', JSON.stringify(payload));
-
-    // Also persist in local saved list for instant recall
+    await AsyncStorage.setItem(ACTIVE_LOCATION_KEY, JSON.stringify(payload));
     try {
-      const localCached = await AsyncStorage.getItem('@kadai_saved_addresses_local');
+      const localCached = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
       const existing = localCached ? JSON.parse(localCached) : [];
-      const updated = [payload, ...existing.filter(item => item.id !== payload.id)];
-      await AsyncStorage.setItem('@kadai_saved_addresses_local', JSON.stringify(updated.slice(0, 15)));
+      const updated = upsertLocalAddressList(existing, payload);
+      await AsyncStorage.setItem(SAVED_ADDRESSES_LOCAL_KEY, JSON.stringify(updated));
     } catch (e) {}
 
     if (userId) {
       const customerRef = doc(db, 'customers', userId);
-      const addrId = addressData.id || `addr_${Date.now()}`;
-      const savedRef = doc(db, 'customers', userId, 'saved_addresses', addrId);
+      const savedRef = doc(db, 'customers', userId, 'saved_addresses', payload.id || 'initial_location');
+      const batch = writeBatch(db);
+      batch.set(
+        customerRef,
+        {
+          initialLocation: payload,
+          address: payload,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      batch.set(savedRef, { ...payload, id: payload.id || 'initial_location', isActive: true }, { merge: true });
+      await batch.commit();
+      console.log('✅ Initial location saved to Firebase Firestore for user:', userId);
+    }
+
+    return payload;
+  } catch (e) {
+    console.log('saveInitialUserLocation note:', e?.message);
+    return normalizeAddressPayload(locationData);
+  }
+}
+
+// Save a dedicated saved delivery address without overwriting customer's initialLocation
+export async function saveSavedDeliveryAddress(userId, addressData, options = {}) {
+  const makeDefault = Boolean(options.makeDefault ?? addressData?.isDefault);
+  const activateSession = options.activateSession !== false;
+  try {
+    const addrId = addressData?.id || `addr_${Date.now()}`;
+    const normalized = normalizeAddressPayload({
+      ...addressData,
+      id: addrId,
+      isDefault: makeDefault,
+      isConfirmed: true,
+      confirmedAt: addressData?.confirmedAt || new Date().toISOString(),
+    });
+    const payload = {
+      ...normalized,
+      id: addrId,
+      isDefault: makeDefault,
+      isConfirmed: true,
+      timestamp: addressData?.timestamp || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      const localCached = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
+      const existing = localCached ? JSON.parse(localCached) : [];
+      const updated = upsertLocalAddressList(existing, payload);
+      await AsyncStorage.setItem(SAVED_ADDRESSES_LOCAL_KEY, JSON.stringify(updated));
+    } catch (e) {}
+
+    if (activateSession) {
+      await AsyncStorage.setItem(ACTIVE_LOCATION_KEY, JSON.stringify(payload));
+    }
+
+    if (userId) {
+      const customerRef = doc(db, 'customers', userId);
+      let existingCustomer = {};
+      try {
+        const snap = await getDoc(customerRef);
+        if (snap.exists()) existingCustomer = snap.data() || {};
+      } catch (e) {}
 
       const batch = writeBatch(db);
-      batch.set(customerRef, { address: payload }, { merge: true });
-      batch.set(savedRef, { ...payload, id: addrId, isActive: true });
+      const savedRef = doc(db, 'customers', userId, 'saved_addresses', addrId);
+      batch.set(
+        savedRef,
+        { ...payload, id: addrId, isActive: Boolean(activateSession) },
+        { merge: true }
+      );
+
+      // Preserve initialLocation and do not overwrite primary address when adding another non-default address
+      if (!existingCustomer.address || !isValidConfirmedLocation(existingCustomer.address)) {
+        batch.set(
+          customerRef,
+          {
+            address: payload,
+            ...(existingCustomer.initialLocation ? {} : { initialLocation: payload }),
+          },
+          { merge: true }
+        );
+      } else if (makeDefault) {
+        batch.set(customerRef, { address: payload }, { merge: true });
+      }
+
+      await batch.commit();
+    }
+
+    return payload;
+  } catch (e) {
+    console.log('saveSavedDeliveryAddress note:', e?.message);
+    return normalizeAddressPayload(addressData);
+  }
+}
+
+// Save an active confirmed location to AsyncStorage and Firestore (preserving initialLocation)
+export async function saveActiveLocation(userId, addressData, options = {}) {
+  const saveToSavedList = options.addToSavedList !== false;
+  const updateCustomerAddress = options.updateCustomerAddress !== false;
+  try {
+    const normalized = normalizeAddressPayload({
+      ...addressData,
+      isConfirmed: true,
+      confirmedAt: addressData?.confirmedAt || new Date().toISOString(),
+    });
+    const payload = {
+      ...normalized,
+      isConfirmed: true,
+      timestamp: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    await AsyncStorage.setItem(ACTIVE_LOCATION_KEY, JSON.stringify(payload));
+
+    if (saveToSavedList) {
+      try {
+        const localCached = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
+        const existing = localCached ? JSON.parse(localCached) : [];
+        const updated = upsertLocalAddressList(existing, payload);
+        await AsyncStorage.setItem(SAVED_ADDRESSES_LOCAL_KEY, JSON.stringify(updated));
+      } catch (e) {}
+    }
+
+    if (userId) {
+      const customerRef = doc(db, 'customers', userId);
+      const addrId = payload.id || `addr_${Date.now()}`;
+      const batch = writeBatch(db);
+      if (updateCustomerAddress) {
+        batch.set(customerRef, { address: payload }, { merge: true });
+      }
+      if (saveToSavedList) {
+        const savedRef = doc(db, 'customers', userId, 'saved_addresses', addrId);
+        batch.set(savedRef, { ...payload, id: addrId, isActive: true }, { merge: true });
+      }
       await batch.commit();
       console.log('✅ Address saved to Firebase Firestore for user:', userId);
     }
@@ -1750,15 +2251,120 @@ export async function saveActiveLocation(userId, addressData) {
   }
 }
 
-// Load Saved Addresses for the User directly from Firebase Firestore (ZERO dummy addresses)
+// Set one address as default across AsyncStorage and Firestore
+export async function setDefaultSavedAddress(userId, addressId) {
+  if (!addressId) return [];
+  try {
+    const current = await fetchUserSavedAddresses(userId);
+    let chosen = null;
+    const updatedList = current.map(item => {
+      const match = item.id === addressId;
+      if (match) chosen = { ...item, isDefault: true };
+      return { ...item, isDefault: match };
+    });
+
+    await AsyncStorage.setItem(SAVED_ADDRESSES_LOCAL_KEY, JSON.stringify(updatedList));
+    if (chosen) {
+      await AsyncStorage.setItem(ACTIVE_LOCATION_KEY, JSON.stringify({ ...chosen, isConfirmed: true }));
+    }
+
+    if (userId) {
+      const batch = writeBatch(db);
+      updatedList.forEach(item => {
+        if (item.id && item.id !== 'registered_primary_addr') {
+          batch.set(
+            doc(db, 'customers', userId, 'saved_addresses', item.id),
+            { ...item, isDefault: item.id === addressId },
+            { merge: true }
+          );
+        }
+      });
+      if (chosen) {
+        batch.set(doc(db, 'customers', userId), { address: chosen }, { merge: true });
+      }
+      await batch.commit();
+    }
+
+    return updatedList;
+  } catch (e) {
+    console.log('setDefaultSavedAddress note:', e?.message);
+    return [];
+  }
+}
+
+// Safely migrate guest local saved addresses and active confirmed address into Firestore after login
+export async function migrateGuestAddressesToUser(userId) {
+  if (!userId) return { migratedCount: 0, activeAddress: null };
+  try {
+    const localRaw = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
+    const activeRaw = await AsyncStorage.getItem(ACTIVE_LOCATION_KEY);
+    const localList = localRaw ? JSON.parse(localRaw) : [];
+    const activeObj = activeRaw ? JSON.parse(activeRaw) : null;
+
+    const existingSnap = await getDocs(collection(db, 'customers', userId, 'saved_addresses'));
+    const existingKeys = new Set();
+    existingSnap.docs.forEach(d => {
+      existingKeys.add(buildAddressDedupeKey({ id: d.id, ...(d.data() || {}) }));
+    });
+
+    const batch = writeBatch(db);
+    let migratedCount = 0;
+    const candidates = Array.isArray(localList) ? [...localList] : [];
+    if (activeObj && isValidConfirmedLocation(activeObj)) {
+      candidates.unshift(activeObj);
+    }
+
+    for (const rawItem of candidates) {
+      const normalized = normalizeAddressPayload(rawItem);
+      if (!isValidConfirmedLocation(normalized)) continue;
+      const key = buildAddressDedupeKey(normalized);
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        const addrId = normalized.id || `addr_${Date.now()}_${migratedCount}`;
+        batch.set(
+          doc(db, 'customers', userId, 'saved_addresses', addrId),
+          { ...normalized, id: addrId, migratedFromGuest: true },
+          { merge: true }
+        );
+        migratedCount++;
+      }
+    }
+
+    const activeConfirmed = activeObj ? normalizeAddressPayload(activeObj) : null;
+    if (activeConfirmed && isValidConfirmedLocation(activeConfirmed)) {
+      batch.set(
+        doc(db, 'customers', userId),
+        { address: activeConfirmed },
+        { merge: true }
+      );
+    }
+
+    if (migratedCount > 0 || (activeConfirmed && isValidConfirmedLocation(activeConfirmed))) {
+      await batch.commit();
+    }
+
+    return {
+      migratedCount,
+      activeAddress: activeConfirmed && isValidConfirmedLocation(activeConfirmed) ? activeConfirmed : null,
+    };
+  } catch (e) {
+    console.log('migrateGuestAddressesToUser note:', e?.message);
+    return { migratedCount: 0, activeAddress: null };
+  }
+}
+
+// Load Saved Addresses for the User from local cache (guest) or Firestore (authenticated)
 export async function fetchUserSavedAddresses(userId) {
   if (!userId) {
     try {
-      const cached = await AsyncStorage.getItem('@kadai_saved_addresses_local');
+      const cached = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map(item => normalizeAddressPayload(item));
+          return parsed
+            .map(item => normalizeAddressPayload(item))
+            .filter(item => isValidConfirmedLocation(item))
+            .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
         }
       }
     } catch (e) {}
@@ -1774,54 +2380,60 @@ export async function fetchUserSavedAddresses(userId) {
     if (!snap.empty) {
       snap.docs.forEach(d => {
         const data = d.data() || {};
-        const key = `${data.street || ''}_${data.city || ''}_${data.pincode || ''}_${data.tag || ''}`.toLowerCase();
-        if (!seen.has(key)) {
+        const normalized = normalizeAddressPayload({ id: d.id, ...data });
+        const key = buildAddressDedupeKey(normalized);
+        if (!seen.has(key) && isValidConfirmedLocation(normalized)) {
           seen.add(key);
-          list.push(normalizeAddressPayload({ id: d.id, ...data }));
+          list.push(normalized);
         }
       });
     }
 
-    // 2. Also check primary customer profile doc: customers/{userId}
+    // 2. Also check initialLocation & primary address on customer profile doc: customers/{userId}
     const customerSnap = await getDoc(doc(db, 'customers', userId));
     if (customerSnap.exists()) {
       const cData = customerSnap.data() || {};
-      if (cData.address && (cData.address.fullAddress || cData.address.street || cData.address.city)) {
-        const key = `${cData.address.street || ''}_${cData.address.city || ''}_${cData.address.pincode || ''}_${cData.address.tag || ''}`.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          list.unshift(normalizeAddressPayload({
-            id: 'registered_primary_addr',
-            tag: cData.address.tag || cData.address.locationType || 'Home',
-            locationType: cData.address.locationType || 'Home',
-            label: `${cData.address.tag || 'Home'} (${cData.address.area || cData.address.city || 'Primary'})`,
-            receiverName: cData.name || cData.address.receiverName || 'Customer',
-            receiverPhone: cData.mobile || cData.address.receiverPhone || '',
-            ...cData.address,
-            isActive: true,
-          }));
+      const pushProfileAddr = (rawAddr, fallbackId, defaultFlag = false) => {
+        if (rawAddr && (rawAddr.fullAddress || rawAddr.formattedAddress || rawAddr.street || rawAddr.city)) {
+          const norm = normalizeAddressPayload({
+            id: rawAddr.id || fallbackId,
+            tag: rawAddr.tag || rawAddr.locationType || 'Home',
+            locationType: rawAddr.locationType || 'Home',
+            receiverName: rawAddr.receiverName || cData.name || '',
+            receiverPhone: rawAddr.receiverPhone || cData.mobile || '',
+            ...rawAddr,
+            isDefault: Boolean(rawAddr.isDefault || defaultFlag),
+          });
+          const key = buildAddressDedupeKey(norm);
+          if (!seen.has(key) && isValidConfirmedLocation(norm)) {
+            seen.add(key);
+            list.push(norm);
+          }
         }
-      }
+      };
+      pushProfileAddr(cData.address, 'registered_primary_addr', false);
+      pushProfileAddr(cData.initialLocation, 'initial_location', false);
     }
 
     // 3. Also check local session cache
     try {
-      const cached = await AsyncStorage.getItem('@kadai_saved_addresses_local');
+      const cached = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) {
           parsed.forEach(data => {
-            const key = `${data.street || ''}_${data.city || ''}_${data.pincode || ''}_${data.tag || ''}`.toLowerCase();
-            if (!seen.has(key)) {
+            const norm = normalizeAddressPayload(data);
+            const key = buildAddressDedupeKey(norm);
+            if (!seen.has(key) && isValidConfirmedLocation(norm)) {
               seen.add(key);
-              list.push(normalizeAddressPayload(data));
+              list.push(norm);
             }
           });
         }
       }
     } catch (e) {}
 
-    return list.map(item => normalizeAddressPayload(item));
+    return list.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
   } catch (e) {
     console.log('fetchUserSavedAddresses from Firebase note:', e?.message);
     return [];
@@ -1833,31 +2445,40 @@ export async function deleteSavedAddress(userId, addressId, addressData = null) 
   try {
     if (!addressId) return false;
 
+    let remainingLocal = [];
     // 1. Remove from local AsyncStorage cache
     try {
-      const localCached = await AsyncStorage.getItem('@kadai_saved_addresses_local');
+      const localCached = await AsyncStorage.getItem(SAVED_ADDRESSES_LOCAL_KEY);
       if (localCached) {
         const parsed = JSON.parse(localCached);
         if (Array.isArray(parsed)) {
-          const filtered = parsed.filter(item => {
+          remainingLocal = parsed.filter(item => {
             if (item.id && item.id === addressId) return false;
             if (addressData?.formattedAddress && item.formattedAddress === addressData.formattedAddress) return false;
             return true;
           });
-          await AsyncStorage.setItem('@kadai_saved_addresses_local', JSON.stringify(filtered));
+          await AsyncStorage.setItem(SAVED_ADDRESSES_LOCAL_KEY, JSON.stringify(remainingLocal));
         }
       }
     } catch (e) {
       console.log('Error updating local saved addresses cache on delete:', e);
     }
 
-    // 2. If it's the current active address, update active address to fallback
+    // 2. If it's the current active address, update active address to next valid address or clear it cleanly
     try {
-      const activeRaw = await AsyncStorage.getItem('@kadai_active_address');
+      const activeRaw = await AsyncStorage.getItem(ACTIVE_LOCATION_KEY);
       if (activeRaw) {
         const active = JSON.parse(activeRaw);
         if (active.id === addressId || (addressData?.formattedAddress && active.formattedAddress === addressData.formattedAddress)) {
-          await AsyncStorage.setItem('@kadai_active_address', JSON.stringify(DEFAULT_USER_LOCATION));
+          const validRemaining = remainingLocal
+            .map(i => normalizeAddressPayload(i))
+            .filter(i => isValidConfirmedLocation(i));
+          const fallback = validRemaining.find(i => i.isDefault) || validRemaining[0] || null;
+          if (fallback) {
+            await AsyncStorage.setItem(ACTIVE_LOCATION_KEY, JSON.stringify(fallback));
+          } else {
+            await AsyncStorage.removeItem(ACTIVE_LOCATION_KEY);
+          }
         }
       }
     } catch (e) {}
@@ -1869,7 +2490,6 @@ export async function deleteSavedAddress(userId, addressId, addressData = null) 
         await deleteDoc(addressRef);
         console.log('✅ Address deleted from Firestore:', addressId);
       } else {
-        // If it was the primary profile address, clear the address field on the customer document
         const customerRef = doc(db, 'customers', userId);
         await updateDoc(customerRef, { address: null });
         console.log('✅ Primary address cleared on customer profile');

@@ -1,4 +1,4 @@
-import React, { useContext, useState, useEffect } from 'react';
+import React, { useContext, useState, useEffect, useRef } from 'react';
 import { 
   View, 
   Text, 
@@ -7,17 +7,18 @@ import {
   TouchableOpacity, 
   Switch, 
   Alert,
-  Platform,
   Modal,
   TextInput,
   ActivityIndicator,
-  KeyboardAvoidingView
+  Keyboard
 } from 'react-native';
+import { KeyboardAwareScrollView } from '../../components/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AuthContext } from '../../context/AuthContext'; 
 import { ThemeContext } from '../../context/ThemeContext'; // ✅ ThemeContext இம்போர்ட் செய்யப்பட்டது
 import { db } from '../../services/firebase';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, updateDoc, deleteDoc, collection, getDocs } from 'firebase/firestore';
+import { getAuth } from '@react-native-firebase/auth';
 import Toast from 'react-native-toast-message';
 import AppHeader from '../../components/layout/AppHeader'; // ✅ பிரீமியம் ஹெடர் இம்போர்ட்
 import { GooglePlacesAutocomplete } from 'react-native-google-places-autocomplete'; // ✅ கூகுள் பிளேசஸ் இம்போர்ட்
@@ -134,6 +135,71 @@ export default function ProfileSettingsScreen({ navigation }) {
     );
   };
 
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      "Delete Account Permanently",
+      "Are you sure you want to permanently delete your account? All your personal details, saved addresses, and profile data will be permanently removed. This action cannot be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { 
+          text: "Delete Account", 
+          style: "destructive", 
+          onPress: async () => {
+            try {
+              if (user?.uid) {
+                const uid = user.uid;
+                try {
+                  await deleteDoc(doc(db, "customers", uid, "cart", "mainCart"));
+                } catch (e) {}
+                try {
+                  const addrSnap = await getDocs(collection(db, "customers", uid, "saved_addresses"));
+                  for (const addrDoc of addrSnap.docs) {
+                    await deleteDoc(addrDoc.ref);
+                  }
+                } catch (e) {}
+                try {
+                  await deleteDoc(doc(db, "customers", uid));
+                } catch (e) {}
+                const authInstance = getAuth();
+                const currentUser = authInstance.currentUser || user;
+                if (currentUser && typeof currentUser.delete === 'function') {
+                  await currentUser.delete();
+                }
+              }
+              await logoutUser();
+              Toast.show({
+                type: 'success',
+                text1: 'Account Deleted',
+                text2: 'Your account has been permanently removed.'
+              });
+              navigation.reset({
+                index: 0,
+                routes: [{ name: 'CustomerHome' }],
+              });
+            } catch (error) {
+              console.error("Account Deletion Error: ", error);
+              if (error?.code === 'auth/requires-recent-login') {
+                Alert.alert(
+                  'Re-authentication Required',
+                  'For security purposes, please sign in again before permanently deleting your account.',
+                  [
+                    {
+                      text: 'Sign In',
+                      onPress: () => navigation.navigate('Login'),
+                    },
+                    { text: 'Cancel', style: 'cancel' },
+                  ]
+                );
+              } else {
+                Alert.alert("Deletion Notice", error?.message || "Please re-login and try again to confirm deletion.");
+              }
+            }
+          } 
+        }
+      ]
+    );
+  };
+
   const SettingItem = ({ title, subtitle, icon, onPress, rightElement }) => (
     <TouchableOpacity 
       style={[styles.settingRow, { borderColor: border }]} 
@@ -234,6 +300,16 @@ return (
           <Icon name="logout" size={19} color={colors.danger} /><Text style={styles.logoutButtonText}>Logout account</Text>
         </TouchableOpacity>
 
+        {user ? (
+          <TouchableOpacity 
+            style={[styles.logoutButton, { backgroundColor: '#fff1f2', borderColor: '#fecdd3', marginTop: 12 }]} 
+            onPress={handleDeleteAccount}
+          >
+            <Icon name="delete-forever-outline" size={20} color="#e11d48" />
+            <Text style={[styles.logoutButtonText, { color: '#e11d48' }]}>Delete Account Permanently</Text>
+          </TouchableOpacity>
+        ) : null}
+
         <Text style={[styles.versionString, { color: textSub }]}>KadaiApp Native Engine • v1.0.4 Premium</Text>
       </ScrollView>
 
@@ -244,14 +320,11 @@ return (
         visible={editModalVisible}
         onRequestClose={() => setEditModalVisible(false)}
       >
-        <KeyboardAvoidingView 
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          style={styles.modalOverlay}
-        >
+        <View style={styles.modalOverlay}>
           <View style={[styles.modalCardContainer, { backgroundColor: bgCard }]}>
             <Text style={[styles.modalHeaderTitle, { color: textMain }]}>Modify Account Details</Text>
             
-            <ScrollView keyboardShouldPersistTaps="always" contentContainerStyle={{ paddingVertical: 10 }}>
+            <KeyboardAwareScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: 10 }}>
               <Text style={[styles.inputLabel, { color: textMain }]}>Full Name</Text>
               <TextInput 
                 style={[styles.modalInput, { backgroundColor: bgMain, color: textMain, borderColor: border }]} 
@@ -259,6 +332,7 @@ return (
                 onChangeText={setEditName} 
                 placeholder="Enter Full Name"
                 placeholderTextColor={textSub}
+                returnKeyType="next"
               />
 
               <Text style={[styles.inputLabel, { color: textMain }]}>Mobile Number</Text>
@@ -269,6 +343,7 @@ return (
                 keyboardType="phone-pad"
                 placeholder="Ex: +919876543210"
                 placeholderTextColor={textSub}
+                returnKeyType="next"
               />
 
               {/* 📍 புதிய கூகுள் லொகேஷன் டிராப்டவுன் சர்ச் பார் மோடலுக்குள் */}
@@ -312,10 +387,13 @@ return (
                 value={editPincode} 
                 onChangeText={setEditPincode} 
                 keyboardType="number-pad"
+                returnKeyType="done"
+                onSubmitEditing={() => Keyboard.dismiss()}
+                maxLength={6}
                 placeholder="Postal PIN"
                 placeholderTextColor={textSub}
               />
-            </ScrollView>
+            </KeyboardAwareScrollView>
 
             {/* Action Row */}
             <View style={styles.modalActionRow}>
@@ -340,7 +418,7 @@ return (
               </TouchableOpacity>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
       <Toast />
     </SafeAreaView>

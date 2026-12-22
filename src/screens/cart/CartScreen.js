@@ -6,7 +6,6 @@ import {
   Image, 
   TouchableOpacity, 
   ScrollView, 
-  ActivityIndicator
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AuthContext } from '../../context/AuthContext';
@@ -19,7 +18,7 @@ import {
   setDoc,
 } from '@react-native-firebase/firestore';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { EmptyState, PrimaryButton } from '../../components/ui';
+import { CartSkeleton, EmptyState, PrimaryButton } from '../../components/ui';
 import { colors, radius, shadow, spacing, type } from '../../theme/tokens';
 
 export default function CartScreen({ route, navigation }) {
@@ -108,17 +107,18 @@ try {
     if (user) {
       navigation.navigate('CheckoutScreen', { amount: grandTotal, cartItems: cartItems });
     } else {
-      alert("🔒 Please login or register to complete your order!");
-      navigation.navigate('Login');
+      navigation.navigate('Login', { returnRoute: 'CartScreen' });
     }
   };
 
   if (screenLoading) {
     return (
-      <View style={styles.loaderContainer}>
-        <ActivityIndicator size="large" color="#ffd814" />
-        <Text style={styles.loaderTxt}>Loading your basket...</Text>
-      </View>
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+        <View style={styles.container}>
+          <AppHeader title="Review Your Basket" navigation={navigation} showBack={true} />
+          <CartSkeleton />
+        </View>
+      </SafeAreaView>
     );
   }
 
@@ -139,25 +139,32 @@ try {
                     <View style={styles.shopIdentity}><Icon name="storefront-outline" size={17} color={colors.brand} /><Text style={styles.shopNameTxt}>{shopName}</Text></View>
                     <Text style={styles.shopSubtotalTxt}>Subtotal: ₹{shopSubtotal.toLocaleString('en-IN')}</Text>
                   </View>
-                  {shopItems.map((item) => (
-                    <View key={item.id} style={styles.cartCard}>
+                  {shopItems.map((item) => {
+                    const cartKey = item.cartKey || item.id;
+                    const variantMeta = item.selectedVariant || item.displaySize || item.variant;
+                    return (
+                    <View key={cartKey} style={styles.cartCard}>
                       <Image source={{ uri: item.img }} style={styles.prodImg} />
                       <View style={styles.details}>
                         <Text style={styles.prodName} numberOfLines={2}>{item.name}</Text>
+                        {Boolean(variantMeta) && (
+                          <Text style={{ fontSize: 12, color: colors.muted, fontWeight: '600', marginTop: 2 }}>{variantMeta}</Text>
+                        )}
                         <Text style={styles.prodPrice}>₹{item.price.toLocaleString('en-IN')} x {item.qty}</Text>
                         <Text style={styles.totalItemPrice}>₹{(item.price * item.qty).toLocaleString('en-IN')}</Text>
                         <View style={styles.qtyRow}>
-                          <TouchableOpacity accessibilityLabel="Reduce quantity" style={styles.qtyBtn} onPress={() => updateQty(item.id, 'sub')}>
+                          <TouchableOpacity accessibilityLabel="Reduce quantity" style={styles.qtyBtn} onPress={() => updateQty(cartKey, 'sub')}>
                             <Icon name="minus" size={16} color={colors.ink} />
                           </TouchableOpacity>
                           <Text style={styles.qtyTxt}>{item.qty}</Text>
-                          <TouchableOpacity accessibilityLabel="Increase quantity" style={styles.qtyBtn} onPress={() => updateQty(item.id, 'add')}>
+                          <TouchableOpacity accessibilityLabel="Increase quantity" style={styles.qtyBtn} onPress={() => updateQty(cartKey, 'add')}>
                             <Icon name="plus" size={16} color={colors.ink} />
                           </TouchableOpacity>
                         </View>
                       </View>
                     </View>
-                  ))}
+                    );
+                  })}
                 </View>
               );
             })

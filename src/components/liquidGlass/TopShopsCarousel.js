@@ -6,11 +6,11 @@ import {
   ScrollView,
   TouchableOpacity,
   Image,
-  ActivityIndicator,
 } from 'react-native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import { TEXTURED_DARK, TEXTURED_LIGHT } from './theme';
 import { calculateEffectivePricing } from '../../utils/pricing';
+import { OffersCarouselSkeleton } from '../ui/Skeleton';
 
 export const TopShopsCarousel = ({
   offers = [],
@@ -86,12 +86,7 @@ export const TopShopsCarousel = ({
 
       {/* Loading state */}
       {loadingOffers ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="small" color={theme.neonGreen} />
-          <Text style={[styles.loadingText, { color: theme.textMuted }]}>
-            {isTamil ? 'சலுகைகள் ஏற்றப்படுகின்றன...' : 'Finding best offers...'}
-          </Text>
-        </View>
+        <OffersCarouselSkeleton isDarkMode={isDarkMode} />
       ) : displayOffers.length === 0 ? (
         /* Empty State */
         <View

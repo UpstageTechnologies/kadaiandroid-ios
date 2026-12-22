@@ -20,6 +20,7 @@ import {
 
 import { AuthContext } from '../../context/AuthContext';
 import { ThemeContext } from '../../context/ThemeContext';
+import { LegacyHomeSkeleton } from '../../components/ui/Skeleton';
 import { getAuth } from '@react-native-firebase/auth';
 import {
   getFirestore,
@@ -891,7 +892,14 @@ img:
   const firebaseUser = authInstance.currentUser;
 
   if (!firebaseUser) {
-    navigation.navigate('Login');
+    navigation.navigate('Login', {
+      pendingAction: {
+        type: 'ADD_TO_CART',
+        product: item,
+        quantity: requestedQty,
+      },
+      returnRoute: 'CustomerHome',
+    });
     return false;
   }
 
@@ -1187,12 +1195,9 @@ const updateQty = async (itemId, action) => {
       </SafeAreaView>
 
       {loading ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#0b9d50" />
-          <Text style={styles.loadingText}>
-            Loading stores & products...
-          </Text>
-        </View>
+        <ScrollView showsVerticalScrollIndicator={false}>
+          <LegacyHomeSkeleton isDarkMode={isDarkMode} />
+        </ScrollView>
       ) : (
         <FlatList
           data={filteredProducts}

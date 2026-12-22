@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import { TEXTURED_DARK, TEXTURED_LIGHT } from './theme';
+import { ShopSidebarSkeleton } from '../ui/Skeleton';
 
 export const DEFAULT_FALLBACK_STORES = [];
 
@@ -133,6 +134,7 @@ export const StoreSidebarRail = ({
   shops = [],
   selectedShop = null,
   onSelectShop,
+  loadingShops = false,
   language = 'en',
   marketMode = 'local',
   isDarkMode = true,
@@ -232,7 +234,10 @@ export const StoreSidebarRail = ({
         </View>
 
         {/* 3. LIST OF LOCAL STORES / RESTAURANTS */}
-        {displayShops.map(shop => {
+        {loadingShops && displayShops.length === 0 ? (
+          <ShopSidebarSkeleton isDarkMode={isDarkMode} />
+        ) : (
+          displayShops.map(shop => {
           const isSelected = selectedShop?.id === shop.id;
           const displayName = shop.shopName || shop.name || (isRestaurantMode ? 'Restaurant' : 'Store');
           const imageUrl =
@@ -296,7 +301,8 @@ export const StoreSidebarRail = ({
               )}
             </TouchableOpacity>
           );
-        })}
+          })
+        )}
 
         <View style={{ height: 100 }} />
       </ScrollView>

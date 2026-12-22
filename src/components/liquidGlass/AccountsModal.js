@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -13,7 +13,7 @@ import {
   Switch,
   Share,
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Keyboard,
 } from 'react-native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -28,6 +28,8 @@ import {
   normalizeAddressPayload,
 } from '../../services/locationService';
 import { DeliveryLocationFlowModal } from './AddressManagementModals';
+import { InlineListSkeleton } from '../ui/Skeleton';
+import { KeyboardAwareScrollView } from '../ui/KeyboardAwareScrollView';
 
 // Curated High-Definition Avatar Presets for Quick Selection
 const AVATAR_PRESETS = [
@@ -94,6 +96,8 @@ export const AccountsModal = ({
   onChangeThemePreference,
   onToggleTheme,
   onLogout,
+  onSignIn,
+  onDeleteAccount,
   onTrackOrder,
   favorites = {},
   onToggleFavorite,
@@ -107,26 +111,27 @@ export const AccountsModal = ({
 }) => {
   // Navigation Tabs: 'settings' | 'orders' | 'wishlist' | 'addresses' | 'payments'
   const [activeTab, setActiveTab] = useState('settings');
+  const [ordersSubTab, setOrdersSubTab] = useState('shop'); // 'shop' | 'restaurant'
   const isTamil = language === 'ta';
   const theme = isDarkMode ? TEXTURED_DARK : TEXTURED_LIGHT;
 
   // Local Profile Override State (for instant feedback when editing profile)
   const [localProfile, setLocalProfile] = useState({
-    name: customerData?.name || user?.displayName || 'Niruban',
-    phone: user?.phoneNumber || customerData?.mobile || '9442461428',
-    email: customerData?.email || user?.email || '',
-    photoURL: customerData?.photoURL || user?.photoURL || '',
+    name: user ? (customerData?.name || user?.displayName || 'Customer') : (isTamil ? 'விருந்தினர்' : 'Guest User'),
+    phone: user ? (user?.phoneNumber || customerData?.mobile || '') : (isTamil ? 'உள்நுழையவும்' : 'Sign in to access account'),
+    email: user ? (customerData?.email || user?.email || '') : '',
+    photoURL: user ? (customerData?.photoURL || user?.photoURL || '') : '',
   });
 
   // Sync incoming props to local profile
   useEffect(() => {
     setLocalProfile({
-      name: customerData?.name || user?.displayName || localProfile.name || 'Niruban',
-      phone: user?.phoneNumber || customerData?.mobile || localProfile.phone || '9442461428',
-      email: customerData?.email || user?.email || localProfile.email || '',
-      photoURL: customerData?.photoURL || user?.photoURL || localProfile.photoURL || '',
+      name: user ? (customerData?.name || user?.displayName || 'Customer') : (isTamil ? 'விருந்தினர்' : 'Guest User'),
+      phone: user ? (user?.phoneNumber || customerData?.mobile || '') : (isTamil ? 'உள்நுழையவும்' : 'Sign in to access account'),
+      email: user ? (customerData?.email || user?.email || '') : '',
+      photoURL: user ? (customerData?.photoURL || user?.photoURL || '') : '',
     });
-  }, [customerData, user]);
+  }, [customerData, user, isTamil]);
 
   // Load cached profile if any
   useEffect(() => {
@@ -157,6 +162,8 @@ export const AccountsModal = ({
   const [editEmail, setEditEmail] = useState('');
   const [editPhotoURL, setEditPhotoURL] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const phoneFieldRef = useRef(null);
+  const emailFieldRef = useRef(null);
   const [isPhotoModalVisible, setIsPhotoModalVisible] = useState(false);
   const [customPhotoInput, setCustomPhotoInput] = useState('');
 
@@ -370,6 +377,28 @@ export const AccountsModal = ({
           onPress: () => {
             if (onClose) onClose();
             if (onLogout) onLogout();
+          },
+        },
+      ]
+    );
+  };
+
+  // Delete Account Action (Apple Guideline 5.1.1(v) Requirement)
+  const handleDeleteAccount = () => {
+    triggerHaptic('heavy');
+    Alert.alert(
+      isTamil ? 'கணக்கை நிரந்தரமாக நீக்கவா?' : 'Delete Account Permanently?',
+      isTamil
+        ? 'உங்கள் கணக்கு, சுயவிவரம், சேமிக்கப்பட்ட முகவரிகள் மற்றும் தனிப்பட்ட தகவல்கள் நிரந்தரமாக நீக்கப்படும். இந்த செயலை மாற்ற முடியாது.'
+        : 'Are you sure you want to permanently delete your account? All your personal details, saved delivery addresses, and profile data will be permanently removed. This action cannot be undone.',
+      [
+        { text: isTamil ? 'ரத்து' : 'Cancel', style: 'cancel' },
+        {
+          text: isTamil ? 'நிரந்தரமாக நீக்கு' : 'Delete Account',
+          style: 'destructive',
+          onPress: () => {
+            if (onClose) onClose();
+            if (onDeleteAccount) onDeleteAccount();
           },
         },
       ]
@@ -1169,17 +1198,61 @@ export const AccountsModal = ({
                 </Text>
               </View>
 
-              {/* Logout Button */}
-              <TouchableOpacity
-                style={styles.logoutBtn}
-                onPress={handleLogout}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="log-out-outline" size={18} color="#EF4444" />
-                <Text style={styles.logoutBtnText}>
-                  {isTamil ? 'வெளியேறு (Logout)' : 'Log Out'}
-                </Text>
-              </TouchableOpacity>
+              {/* Account Actions: Sign In for Guests, or Logout & Delete Account for Logged-in Users */}
+              {!user ? (
+                <TouchableOpacity
+                  style={[
+                    styles.logoutBtn,
+                    {
+                      backgroundColor: isDarkMode ? '#16281C' : '#DCFCE7',
+                      borderColor: theme.neonGreen,
+                      borderWidth: 1,
+                    },
+                  ]}
+                  onPress={() => {
+                    if (onClose) onClose();
+                    if (onSignIn) onSignIn();
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="log-in-outline" size={18} color={theme.neonGreen} />
+                  <Text style={[styles.logoutBtnText, { color: theme.neonGreen }]}>
+                    {isTamil ? 'உள்நுழையவும் / பதிவு செய்யவும்' : 'Sign In / Register'}
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={styles.logoutBtn}
+                    onPress={handleLogout}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="log-out-outline" size={18} color="#EF4444" />
+                    <Text style={styles.logoutBtnText}>
+                      {isTamil ? 'வெளியேறு (Logout)' : 'Log Out'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.logoutBtn,
+                      {
+                        backgroundColor: isDarkMode ? '#1F0C0F' : '#FFF1F2',
+                        borderColor: isDarkMode ? '#881337' : '#FECDD3',
+                        borderWidth: 1,
+                        marginTop: 10,
+                      },
+                    ]}
+                    onPress={handleDeleteAccount}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#E11D48" />
+                    <Text style={[styles.logoutBtnText, { color: '#E11D48' }]}>
+                      {isTamil ? 'கணக்கை நிரந்தரமாக நீக்கு' : 'Delete Account Permanently'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
 
               <Text style={[styles.versionText, { color: isDarkMode ? '#64748B' : '#94A3B8' }]}>
                 Upstage Kadai • v1.2.0 Ultra Hyperlocal Edition
@@ -1361,12 +1434,34 @@ export const AccountsModal = ({
                 </TouchableOpacity>
               </View>
 
-              {loadingAddresses ? (
-                <View style={styles.loaderCenter}>
-                  <ActivityIndicator size="small" color={theme.neonGreen} />
-                  <Text style={[styles.loadingText, { color: theme.neonGreen }]}>
-                    {isTamil ? 'முகவரிகள் ஏற்றப்படுகின்றன...' : 'Loading saved addresses...'}
+              {!user ? (
+                <View style={styles.emptyAddressesContainer}>
+                  <Ionicons name="location-outline" size={42} color="#94A3B8" />
+                  <Text style={[styles.emptyWishlistTitle, { color: theme.textWhite }]}>
+                    {isTamil ? 'முகவரிகளை நிர்வகிக்க உள்நுழையவும்' : 'Sign in to manage addresses'}
                   </Text>
+                  <Text style={[styles.emptyWishlistSub, { color: isDarkMode ? '#94A3B8' : '#64748B' }]}>
+                    {isTamil
+                      ? 'உங்கள் டெலிவரி முகவரிகளைச் சேமிக்கவும் நிர்வகிக்கவும் உங்கள் மொபைல் எண்ணுடன் உள்நுழையவும்.'
+                      : 'Sign in with your mobile number to save and manage delivery addresses.'}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.exploreBtn, { backgroundColor: theme.neonGreen }]}
+                    onPress={() => {
+                      if (onClose) onClose();
+                      if (onSignIn) onSignIn();
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="log-in-outline" size={16} color="#050906" />
+                    <Text style={styles.exploreBtnText}>
+                      {isTamil ? 'உள்நுழையவும் / பதிவு செய்யவும்' : 'Sign In / Register'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : loadingAddresses ? (
+                <View style={{ paddingVertical: 8 }}>
+                  <InlineListSkeleton isDarkMode={isDarkMode} count={2} />
                 </View>
               ) : savedAddresses.length === 0 ? (
                 <View style={styles.emptyAddressesContainer}>
@@ -1516,60 +1611,283 @@ export const AccountsModal = ({
           {/* ==================================================== */}
           {/* TAB 4: ORDERS SECTION                                */}
           {/* ==================================================== */}
-          {activeTab === 'orders' && (
-            <View style={styles.ordersSection}>
-              {orders.length === 0 ? (
-                <View style={styles.emptyOrders}>
-                  <Ionicons name="receipt-outline" size={48} color="#94A3B8" />
-                  <Text style={[styles.emptyOrdersText, { color: theme.textWhite }]}>
-                    {isTamil ? 'ஆர்டர்கள் எதுவும் இல்லை' : 'No past orders yet'}
-                  </Text>
-                  <Text style={styles.emptyOrdersSub}>
-                    {isTamil
-                      ? 'உங்கள் அருகிலுள்ள கடைகளில் ஆர்டர் செய்யுங்கள்'
-                      : 'Place an order from nearby shops to track it here'}
-                  </Text>
-                </View>
-              ) : (
-                orders.map((order, i) => (
+          {activeTab === 'orders' && (() => {
+            const isRestaurantOrder = ord => {
+              if (!ord) return false;
+              if (ord.isRestaurant === true) return true;
+              if (String(ord.orderType || '').toLowerCase() === 'restaurant') return true;
+              if (String(ord.shopType || '').toLowerCase() === 'restaurant') return true;
+              if (Array.isArray(ord.orderedShops) && ord.orderedShops.some(s => 
+                s.isRestaurant === true || 
+                String(s.shopType || '').toLowerCase() === 'restaurant' ||
+                String(s.orderType || '').toLowerCase() === 'restaurant'
+              )) return true;
+              if (Array.isArray(ord.items) && ord.items.some(it => 
+                it.isRestaurant === true || 
+                String(it.orderType || '').toLowerCase() === 'restaurant' ||
+                String(it.shopType || '').toLowerCase() === 'restaurant' ||
+                it.dietType != null
+              )) return true;
+              return false;
+            };
+
+            const shopOrdersList = orders.filter(o => !isRestaurantOrder(o));
+            const restaurantOrdersList = orders.filter(o => isRestaurantOrder(o));
+            const displayedOrders = ordersSubTab === 'restaurant' ? restaurantOrdersList : shopOrdersList;
+
+            return (
+              <View style={styles.ordersSection}>
+                {/* Segmented Filter: Shop Orders vs Restaurant Orders */}
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    backgroundColor: isDarkMode ? '#0E1710' : '#F1F5F9',
+                    borderRadius: 14,
+                    padding: 4,
+                    marginBottom: 12,
+                    borderWidth: 1,
+                    borderColor: theme.glassBorderSubtle,
+                  }}
+                >
                   <TouchableOpacity
-                    key={order.id || i}
-                    style={[
-                      styles.orderCard,
-                      {
-                        backgroundColor: isDarkMode ? '#0E1710' : '#FFFFFF',
-                        borderColor: theme.glassBorder,
-                      },
-                    ]}
-                    onPress={() => onTrackOrder && onTrackOrder(order.orderId || order.id)}
-                    activeOpacity={0.8}
+                    style={{
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      paddingVertical: 9,
+                      borderRadius: 10,
+                      backgroundColor:
+                        ordersSubTab === 'shop'
+                          ? isDarkMode
+                            ? '#16281C'
+                            : '#FFFFFF'
+                          : 'transparent',
+                      shadowColor: ordersSubTab === 'shop' ? '#000' : 'transparent',
+                      shadowOpacity: ordersSubTab === 'shop' ? 0.08 : 0,
+                      shadowRadius: 4,
+                      elevation: ordersSubTab === 'shop' ? 2 : 0,
+                      gap: 6,
+                    }}
+                    onPress={() => setOrdersSubTab('shop')}
+                    activeOpacity={0.7}
                   >
-                    <View style={styles.orderTopRow}>
-                      <Text style={[styles.orderIdText, { color: theme.neonGreen }]}>
-                        #{order.orderId || order.id}
-                      </Text>
-                      <View style={styles.orderStatusBadge}>
-                        <Text style={styles.orderStatusText}>
-                          {order.status || 'Active'}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.orderShopName, { color: theme.textWhite }]}>
-                      {order.orderedShops?.[0]?.shopName || order.shopName || (isTamil ? 'உள்ளூர் கடை' : 'Neighborhood Store')}
+                    <Ionicons
+                      name={ordersSubTab === 'shop' ? 'storefront' : 'storefront-outline'}
+                      size={16}
+                      color={ordersSubTab === 'shop' ? theme.neonGreen : isDarkMode ? '#94A3B8' : '#64748B'}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: ordersSubTab === 'shop' ? '700' : '600',
+                        color: ordersSubTab === 'shop' ? theme.textWhite : isDarkMode ? '#94A3B8' : '#64748B',
+                      }}
+                    >
+                      {isTamil ? 'கடை ஆர்டர்கள்' : 'Shop Orders'}
                     </Text>
-                    <View style={styles.orderBottomRow}>
-                      <Text style={styles.orderItemsCount}>
-                        {Array.isArray(order.items) ? order.items.length : 1} {isTamil ? 'பொருட்கள்' : 'items'}
-                      </Text>
-                      <Text style={[styles.orderPrice, { color: theme.neonGreen }]}>
-                        ₹{Number(order.totalAmount || order.total || 0).toLocaleString('en-IN')}
+                    <View
+                      style={{
+                        backgroundColor:
+                          ordersSubTab === 'shop'
+                            ? theme.neonGreen
+                            : isDarkMode
+                            ? 'rgba(255,255,255,0.08)'
+                            : '#E2E8F0',
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '800',
+                          color: ordersSubTab === 'shop' ? '#050906' : isDarkMode ? '#94A3B8' : '#64748B',
+                        }}
+                      >
+                        {shopOrdersList.length}
                       </Text>
                     </View>
                   </TouchableOpacity>
-                ))
-              )}
-            </View>
-          )}
+
+                  <TouchableOpacity
+                    style={{
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      paddingVertical: 9,
+                      borderRadius: 10,
+                      backgroundColor:
+                        ordersSubTab === 'restaurant'
+                          ? isDarkMode
+                            ? '#16281C'
+                            : '#FFFFFF'
+                          : 'transparent',
+                      shadowColor: ordersSubTab === 'restaurant' ? '#000' : 'transparent',
+                      shadowOpacity: ordersSubTab === 'restaurant' ? 0.08 : 0,
+                      shadowRadius: 4,
+                      elevation: ordersSubTab === 'restaurant' ? 2 : 0,
+                      gap: 6,
+                    }}
+                    onPress={() => setOrdersSubTab('restaurant')}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons
+                      name={ordersSubTab === 'restaurant' ? 'restaurant' : 'restaurant-outline'}
+                      size={16}
+                      color={ordersSubTab === 'restaurant' ? theme.neonGreen : isDarkMode ? '#94A3B8' : '#64748B'}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: ordersSubTab === 'restaurant' ? '700' : '600',
+                        color:
+                          ordersSubTab === 'restaurant'
+                            ? theme.textWhite
+                            : isDarkMode
+                            ? '#94A3B8'
+                            : '#64748B',
+                      }}
+                    >
+                      {isTamil ? 'உணவக ஆர்டர்கள்' : 'Restaurant Orders'}
+                    </Text>
+                    <View
+                      style={{
+                        backgroundColor:
+                          ordersSubTab === 'restaurant'
+                            ? theme.neonGreen
+                            : isDarkMode
+                            ? 'rgba(255,255,255,0.08)'
+                            : '#E2E8F0',
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '800',
+                          color: ordersSubTab === 'restaurant' ? '#050906' : isDarkMode ? '#94A3B8' : '#64748B',
+                        }}
+                      >
+                        {restaurantOrdersList.length}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                </View>
+
+                {!user ? (
+                  <View style={styles.emptyOrders}>
+                    <Ionicons name="receipt-outline" size={48} color="#94A3B8" />
+                    <Text style={[styles.emptyOrdersText, { color: theme.textWhite }]}>
+                      {isTamil ? 'ஆர்டர்களைப் பார்க்க உள்நுழையவும்' : 'Sign in to view orders'}
+                    </Text>
+                    <Text style={styles.emptyOrdersSub}>
+                      {isTamil
+                        ? 'உங்கள் ஆர்டர் வரலாறு மற்றும் நேரலை கண்காணிப்பை அணுக உள்நுழையவும்.'
+                        : 'Sign in with your mobile number to view past orders and track current deliveries.'}
+                    </Text>
+                    <TouchableOpacity
+                      style={{
+                        marginTop: 16,
+                        backgroundColor: theme.neonGreen,
+                        paddingHorizontal: 20,
+                        paddingVertical: 10,
+                        borderRadius: 12,
+                      }}
+                      onPress={() => {
+                        if (onClose) onClose();
+                        if (onSignIn) onSignIn();
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={{ color: '#050906', fontWeight: '800', fontSize: 14 }}>
+                        {isTamil ? 'உள்நுழையவும் / பதிவு செய்யவும்' : 'Sign In / Register'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : displayedOrders.length === 0 ? (
+                  <View style={styles.emptyOrders}>
+                    <Ionicons
+                      name={ordersSubTab === 'restaurant' ? 'restaurant-outline' : 'receipt-outline'}
+                      size={48}
+                      color="#94A3B8"
+                    />
+                    <Text style={[styles.emptyOrdersText, { color: theme.textWhite }]}>
+                      {ordersSubTab === 'restaurant'
+                        ? (isTamil ? 'உணவக ஆர்டர்கள் எதுவும் இல்லை' : 'No restaurant orders yet')
+                        : (isTamil ? 'கடை ஆர்டர்கள் எதுவும் இல்லை' : 'No shop orders yet')}
+                    </Text>
+                    <Text style={styles.emptyOrdersSub}>
+                      {ordersSubTab === 'restaurant'
+                        ? (isTamil
+                            ? 'அருகிலுள்ள உணவகங்களில் உணவு ஆர்டர் செய்யுங்கள்'
+                            : 'Order fresh hot food from nearby restaurants')
+                        : (isTamil
+                            ? 'உங்கள் அருகிலுள்ள கடைகளில் ஆர்டர் செய்யுங்கள்'
+                            : 'Place an order from nearby retail stores to track it here')}
+                    </Text>
+                  </View>
+                ) : (
+                  displayedOrders.map((order, i) => {
+                    const isRest = isRestaurantOrder(order);
+                    return (
+                      <TouchableOpacity
+                        key={order.id || i}
+                        style={[
+                          styles.orderCard,
+                          {
+                            backgroundColor: isDarkMode ? '#0E1710' : '#FFFFFF',
+                            borderColor: isRest
+                              ? (isDarkMode ? 'rgba(34, 197, 94, 0.35)' : 'rgba(22, 163, 74, 0.25)')
+                              : theme.glassBorder,
+                          },
+                        ]}
+                        onPress={() => onTrackOrder && onTrackOrder(order.orderId || order.id, { isRestaurant: isRest })}
+                        activeOpacity={0.8}
+                      >
+                        <View style={styles.orderTopRow}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Ionicons
+                              name={isRest ? 'restaurant-outline' : 'storefront-outline'}
+                              size={14}
+                              color={theme.neonGreen}
+                            />
+                            <Text style={[styles.orderIdText, { color: theme.neonGreen }]}>
+                              #{order.orderId || order.id}
+                            </Text>
+                          </View>
+                          <View style={[styles.orderStatusBadge, isRest && { backgroundColor: isDarkMode ? 'rgba(34, 197, 94, 0.15)' : '#DCFCE7' }]}>
+                            <Text style={[styles.orderStatusText, isRest && { color: theme.neonGreen }]}>
+                              {order.status || 'Active'}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.orderShopName, { color: theme.textWhite }]}>
+                          {order.orderedShops?.[0]?.shopName ||
+                            order.shopName ||
+                            (isRest
+                              ? (isTamil ? 'உணவகம்' : 'Restaurant')
+                              : (isTamil ? 'உள்ளூர் கடை' : 'Neighborhood Store'))}
+                        </Text>
+                        <View style={styles.orderBottomRow}>
+                          <Text style={styles.orderItemsCount}>
+                            {Array.isArray(order.items) ? order.items.length : 1} {isRest ? (isTamil ? 'உணவுகள்' : 'food items') : (isTamil ? 'பொருட்கள்' : 'items')}
+                          </Text>
+                          <Text style={[styles.orderPrice, { color: theme.neonGreen }]}>
+                            ₹{Number(order.totalAmount || order.total || 0).toLocaleString('en-IN')}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
+              </View>
+            );
+          })()}
 
           {/* ==================================================== */}
           {/* TAB 5: PAYMENTS SECTION                              */}
@@ -1636,8 +1954,7 @@ export const AccountsModal = ({
           presentationStyle="pageSheet"
           onRequestClose={() => setIsEditProfileVisible(false)}
         >
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          <View
             style={[styles.sheetModalContainer, { backgroundColor: isDarkMode ? '#080E0A' : '#F8FAFC' }]}
           >
             <View style={styles.grabHandleBar}>
@@ -1665,7 +1982,7 @@ export const AccountsModal = ({
               <View style={{ width: 32 }} />
             </View>
 
-            <ScrollView contentContainerStyle={{ padding: 20 }}>
+            <KeyboardAwareScrollView contentContainerStyle={{ padding: 20 }}>
               <View style={styles.editProfileAvatarWrap}>
                 <TouchableOpacity
                   style={styles.editAvatarTouchArea}
@@ -1763,6 +2080,9 @@ export const AccountsModal = ({
                   style={[styles.textInputField, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}
                   placeholder={isTamil ? 'உங்கள் பெயர்...' : 'Enter your full name...'}
                   placeholderTextColor="#94A3B8"
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => phoneFieldRef.current?.focus()}
                   value={editName}
                   onChangeText={setEditName}
                 />
@@ -1775,10 +2095,14 @@ export const AccountsModal = ({
               <View style={[styles.inputBox, { backgroundColor: isDarkMode ? '#0E1710' : '#FFFFFF', borderColor: theme.glassBorder }]}>
                 <Ionicons name="call-outline" size={18} color="#10B981" />
                 <TextInput
+                  ref={phoneFieldRef}
                   style={[styles.textInputField, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}
                   placeholder={isTamil ? '10 இலக்க எண்...' : 'Enter 10-digit mobile number...'}
                   placeholderTextColor="#94A3B8"
                   keyboardType="phone-pad"
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => emailFieldRef.current?.focus()}
                   value={editPhone}
                   onChangeText={setEditPhone}
                 />
@@ -1791,11 +2115,14 @@ export const AccountsModal = ({
               <View style={[styles.inputBox, { backgroundColor: isDarkMode ? '#0E1710' : '#FFFFFF', borderColor: theme.glassBorder }]}>
                 <Ionicons name="mail-outline" size={18} color="#10B981" />
                 <TextInput
+                  ref={emailFieldRef}
                   style={[styles.textInputField, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]}
                   placeholder={isTamil ? 'மின்னஞ்சல் முகவரி...' : 'Enter email address...'}
                   placeholderTextColor="#94A3B8"
                   keyboardType="email-address"
                   autoCapitalize="none"
+                  returnKeyType="done"
+                  onSubmitEditing={() => Keyboard.dismiss()}
                   value={editEmail}
                   onChangeText={setEditEmail}
                 />
@@ -1820,8 +2147,8 @@ export const AccountsModal = ({
                   </Text>
                 )}
               </TouchableOpacity>
-            </ScrollView>
-          </KeyboardAvoidingView>
+            </KeyboardAwareScrollView>
+          </View>
         </Modal>
 
         {/* ==================================================== */}
@@ -1867,7 +2194,7 @@ export const AccountsModal = ({
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
+            <KeyboardAwareScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
               {/* CURRENT PHOTO PREVIEW */}
               <View style={styles.photoPickerPreviewWrap}>
                 <View
@@ -1995,6 +2322,9 @@ export const AccountsModal = ({
                   onChangeText={setCustomPhotoInput}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  keyboardType="url"
+                  returnKeyType="done"
+                  onSubmitEditing={() => Keyboard.dismiss()}
                 />
                 <TouchableOpacity
                   style={[
@@ -2031,7 +2361,7 @@ export const AccountsModal = ({
                   </Text>
                 </TouchableOpacity>
               </View>
-            </ScrollView>
+            </KeyboardAwareScrollView>
           </View>
         </Modal>
 
@@ -2391,8 +2721,8 @@ export const AccountsModal = ({
           visible={isAddressFlowModalVisible}
           onClose={() => setIsAddressFlowModalVisible(false)}
           activeLocation={userLocation || DEFAULT_USER_LOCATION}
-          onSelectLocation={savedLoc => {
-            if (onUpdateLocation) onUpdateLocation(savedLoc);
+          onSelectLocation={(savedLoc, opts) => {
+            if (onUpdateLocation) onUpdateLocation(savedLoc, opts);
             setSavedAddresses(prev => [savedLoc, ...prev.filter(a => a.id !== savedLoc.id)]);
             setIsAddressFlowModalVisible(false);
           }}

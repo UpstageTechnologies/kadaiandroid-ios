@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TextInput, TouchableOpacity, SafeAreaView, StatusBar, Alert, BackHandler, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, TextInput, TouchableOpacity, SafeAreaView, StatusBar, Alert, BackHandler, Keyboard } from 'react-native';
 import {
   getAuth,
   signInWithPhoneNumber,
@@ -8,6 +8,7 @@ import { setConfirmation } from './phoneSession';
 import Icon from 'react-native-vector-icons/Ionicons';
 import { colors, radius, spacing, type } from '../../theme/tokens';
 import AuthHeader from '../../components/layout/AuthHeader';
+import { KeyboardAwareScrollView } from '../../components/ui';
 
 export default function RegisterPhoneScreen({ navigation }) {
   const [phoneCode, setPhoneCode] = useState('+91');
@@ -66,43 +67,43 @@ export default function RegisterPhoneScreen({ navigation }) {
       <StatusBar barStyle="dark-content" backgroundColor={colors.canvas} translucent={false} />
       <AuthHeader onBack={handleBackPress} showSkip={false} />
       
-      <KeyboardAvoidingView 
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      <KeyboardAwareScrollView
         style={{ flex: 1 }}
+        contentContainerStyle={styles.scrollContent}
       >
-        <ScrollView 
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.content}>
-            <Text style={styles.logo}>Kadai<Text style={{ color: colors.brand }}>App</Text></Text>
-            <Text style={styles.heading}>Create your account</Text>
-            <Text style={styles.sub}>First, verify your mobile number. We'll send a one time code (OTP).</Text>
+        <View style={styles.content}>
+          <Text style={styles.logo}>Kadai<Text style={{ color: colors.brand }}>App</Text></Text>
+          <Text style={styles.heading}>Create your account</Text>
+          <Text style={styles.sub}>First, verify your mobile number. We'll send a one time code (OTP).</Text>
 
-            <View style={styles.phoneBox}>
-              <View style={styles.codeBox}><Text style={styles.codeTxt}>{phoneCode}</Text></View>
-              <TextInput 
-                style={styles.input} 
-                placeholder="Mobile number" 
-                placeholderTextColor={colors.muted}
-                keyboardType="phone-pad"
-                value={phone} 
-                onChangeText={setPhone}
-                editable={!loading}
-              />
-            </View>
+          <View style={styles.phoneBox}>
+            <View style={styles.codeBox}><Text style={styles.codeTxt}>{phoneCode}</Text></View>
+            <TextInput 
+              style={styles.input} 
+              placeholder="Mobile number" 
+              placeholderTextColor={colors.muted}
+              keyboardType="phone-pad"
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                Keyboard.dismiss();
+                if (!loading) handleSendOtp();
+              }}
+              value={phone} 
+              onChangeText={setPhone}
+              editable={!loading}
+            />
           </View>
+        </View>
 
-          <TouchableOpacity 
-            style={[styles.cta, loading && { opacity: 0.6 }]} 
-            onPress={handleSendOtp} 
-            disabled={loading}
-            accessibilityLabel="Send OTP"
-          >
-            <Text style={styles.ctaTxt}>{loading ? 'Sending...' : 'Send OTP'}</Text>
-          </TouchableOpacity>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        <TouchableOpacity 
+          style={[styles.cta, loading && { opacity: 0.6 }]} 
+          onPress={handleSendOtp} 
+          disabled={loading}
+          accessibilityLabel="Send OTP"
+        >
+          <Text style={styles.ctaTxt}>{loading ? 'Sending...' : 'Send OTP'}</Text>
+        </TouchableOpacity>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

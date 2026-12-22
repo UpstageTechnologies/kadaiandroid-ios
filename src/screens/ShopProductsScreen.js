@@ -6,6 +6,7 @@ import {
   StyleSheet,
   FlatList,
   Image,
+  ScrollView,
   ActivityIndicator,
   TouchableOpacity,
   Animated,
@@ -25,6 +26,7 @@ import {
 
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { calculateEffectivePricing } from '../utils/pricing';
+import { ShopProductsSkeleton } from '../components/ui/Skeleton';
 
 const { width } = Dimensions.get('window');
 
@@ -338,7 +340,19 @@ const ShopProductsScreen = ({ navigation, route }) => {
     const firebaseUser = authInstance.currentUser;
 
     if (!firebaseUser) {
-      navigation.navigate('Login');
+      navigation.navigate('Login', {
+        pendingAction: {
+          type: 'ADD_TO_CART',
+          product: {
+            ...item,
+            shopId: item.shopId || seller?.id,
+            shopName: item.shopName || seller?.shopName,
+          },
+          quantity: 1,
+        },
+        returnRoute: 'ShopProductsScreen',
+        returnParams: route.params,
+      });
       return;
     }
 
@@ -790,24 +804,9 @@ const ShopProductsScreen = ({ navigation, route }) => {
         <>
           {renderHeader()}
 
-          <View style={styles.loadingContainer}>
-
-            <View style={styles.loaderCircle}>
-              <ActivityIndicator
-                size="large"
-                color="#0a9f50"
-              />
-            </View>
-
-            <Text style={styles.loadingTitle}>
-              Loading products
-            </Text>
-
-            <Text style={styles.loadingSubtitle}>
-              Please wait a moment...
-            </Text>
-
-          </View>
+          <ScrollView showsVerticalScrollIndicator={false}>
+            <ShopProductsSkeleton cardWidth={CARD_WIDTH} />
+          </ScrollView>
         </>
 
       ) : (

@@ -1,0 +1,360 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // UPSTAGE KADAI - PRODUCTION FIRESTORE SECURITY RULES (HARDENED)
+    // ===============================================================
+    //
+    // Compliance: Apple App Store Guidelines 5.1.1(v) & 5.1.2(i)
+    //
+    // Principles:
+    // 1. PUBLIC STOREFRONT (GUEST BROWSING):
+    //    Unauthenticated guests can read verified seller storefront profiles
+    //    (role == 'seller'), product inventories, global inventories,
+    //    restaurant food menus, master categories, products, and banners.
+    // 2. STRICT CUSTOMER ISOLATION:
+    //    Customer profiles, carts, saved addresses, and personal order histories
+    //    are strictly locked to the authenticated owner (request.auth.uid == uid).
+    // 3. SECURE MERCHANT & KITCHEN ORDERS:
+    //    - Customers can only create orders containing their own authenticated UID.
+    //    - Restaurant kitchen tickets validate customerUid, sellerId, and target restaurant.
+    //    - Customers cannot create tickets for an unrelated restaurant or non-existent seller.
+    //    - Only the restaurant owner can update kitchen status.
+    //    - Merchant-controlled fulfillment, status, and payment updates are
+    //      restricted exclusively to the owning store/restaurant. Customers cannot
+    //      modify seller-controlled order fields.
+    // 4. RESTRICTED DELIVERY ORDERS:
+    //    - Delivery orders are accessible only by the customer, store owner, or
+    //      assigned delivery partner.
+    //    - Arbitrary users cannot create fake delivery records or assign themselves as drivers.
+    //    - Customers cannot update delivery records or modify status.
+    //    - Only assigned drivers or merchants can update permitted fulfillment fields.
+    // 5. RESTRICTED ROOT ORDERS UPDATES:
+    //    - Customer updates to root /orders are strictly locked against modifying
+    //      total amount, status, items, paymentStatus, or order ownership.
+    // 6. ZERO PUBLIC WRITES & DEFAULT DENY:
+    //    - Guests have zero write permissions across the entire database.
+    //    - Any collection or subcollection not explicitly matched is denied.
+    // ===============================================================
+
+    // Helper Functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Check if target user is an existing verified seller
+    function isApprovedSeller(sellerId) {
+      return exists(/databases/$(database)/documents/users/$(sellerId))
+        && get(/databases/$(database)/documents/users/$(sellerId)).data.role == 'seller';
+    }
+
+    // Domain validator for root /orders/{orderId}
+    function isValidOrder(data) {
+      return (
+        (('customerId' in data && data.customerId == request.auth.uid) ||
+         ('customerUid' in data && data.customerUid == request.auth.uid))
+      )
+      && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100))
+      && (!('customerMobile' in data) || (data.customerMobile is string && data.customerMobile.size() <= 40))
+      && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 100))
+      && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0))
+      && (!('discount' in data) || (data.discount is number && data.discount >= 0))
+      && (!('status' in data) || (data.status is string && data.status.size() <= 50))
+      && (!('items' in data) || (data.items is list && data.items.size() <= 200))
+      && (!('deliveryAddress' in data) || data.deliveryAddress is map || (data.deliveryAddress is string && data.deliveryAddress.size() <= 1000))
+      && (!('instruction' in data) || data.instruction == null || (data.instruction is string && data.instruction.size() <= 500))
+      && (!('id' in data) || (data.id is string && data.id.size() <= 100))
+      && (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 100));
+    }
+
+    // Domain validator for seller order subcollections: local_orders and global_orders
+    function isValidSellerOrder(data) {
+      return (
+        (('customerUid' in data && data.customerUid == request.auth.uid) ||
+         ('customerId' in data && data.customerId == request.auth.uid))
+      )
+      && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100))
+      && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+      && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 100))
+      && (!('total' in data) || (data.total is number && data.total >= 0))
+      && (!('status' in data) || (data.status is string && data.status.size() <= 50))
+      && (!('items' in data) || (data.items is list && data.items.size() <= 200))
+      && (!('deliveryAddress' in data) || data.deliveryAddress is map || (data.deliveryAddress is string && data.deliveryAddress.size() <= 1000))
+      && (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 100));
+    }
+
+    // Domain validator for kitchen orders (KDS tickets)
+    function isValidKitchenOrder(data) {
+      return (
+        (('customerUid' in data && data.customerUid == request.auth.uid) ||
+         ('customerId' in data && data.customerId == request.auth.uid) ||
+         ('masterUid' in data && data.masterUid == request.auth.uid) ||
+         ('sellerId' in data && data.sellerId == request.auth.uid))
+      )
+      && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0))
+      && (!('status' in data) || (data.status is string && data.status.size() <= 50))
+      && (!('items' in data) || (data.items is list && data.items.size() <= 200))
+      && (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 100));
+    }
+
+    // ---------------------------------------------------------------
+    // 1. Customers Collection (Private - Authenticated Owner Only)
+    // ---------------------------------------------------------------
+    match /customers/{uid} {
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.name is string
+        && (!('email' in request.resource.data) || request.resource.data.email is string);
+
+      allow read, update, delete: if isOwner(uid);
+
+      match /cart/{document=**} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /orders/{orderId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /saved_addresses/{addressId} {
+        allow read, write: if isOwner(uid);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // 2. Root Orders Collection (Private - Authenticated Customers Only)
+    // ---------------------------------------------------------------
+    match /orders/{orderId} {
+      // Authenticated customers can read only their own orders
+      allow read: if isSignedIn()
+        && (resource.data.customerId == request.auth.uid || resource.data.customerUid == request.auth.uid);
+
+      // Authenticated customers can create their own order
+      allow create: if isSignedIn()
+        && (request.resource.data.customerId == request.auth.uid || request.resource.data.customerUid == request.auth.uid)
+        && (!('status' in request.resource.data) || request.resource.data.status == 'Order Placed' || request.resource.data.status == 'Pending Verification')
+        && isValidOrder(request.resource.data);
+
+      // Customer retry updates cannot alter order ownership, creation timestamp, total amount, discount, items, status, paymentStatus, or orderedShops
+      allow update: if isSignedIn()
+        && (resource.data.customerId == request.auth.uid || resource.data.customerUid == request.auth.uid)
+        && (request.resource.data.customerId == request.auth.uid || request.resource.data.customerUid == request.auth.uid)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.totalAmount == resource.data.totalAmount
+        && (!('discount' in resource.data) || request.resource.data.discount == resource.data.discount)
+        && request.resource.data.status == resource.data.status
+        && (!('paymentStatus' in resource.data) || request.resource.data.paymentStatus == resource.data.paymentStatus)
+        && (!('paymentMethod' in resource.data) || request.resource.data.paymentMethod == resource.data.paymentMethod)
+        && (!('orderedShops' in resource.data) || request.resource.data.orderedShops == resource.data.orderedShops)
+        && (!('items' in resource.data) || request.resource.data.items == resource.data.items)
+        && isValidOrder(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // 3. Sellers (Users collection) & Merchant Subcollections
+    // ---------------------------------------------------------------
+    match /users/{sellerId} {
+      // Sellers can read their own profile; public guests and customers can view verified seller storefronts
+      allow read: if isOwner(sellerId) || resource.data.role == 'seller';
+      allow create, update: if isOwner(sellerId);
+      allow delete: if false;
+
+      // Local order notifications for sellers
+      // Customers can create their own order notification; only the store owner can modify fulfillment/status
+      match /local_orders/{orderId} {
+        allow read: if isSignedIn()
+          && (isOwner(sellerId) || resource.data.customerUid == request.auth.uid || resource.data.customerId == request.auth.uid);
+        allow create: if isSignedIn()
+          && (isOwner(sellerId) || (
+            (request.resource.data.customerUid == request.auth.uid || request.resource.data.customerId == request.auth.uid) &&
+            (!('status' in request.resource.data) || request.resource.data.status == 'Pending Verification' || request.resource.data.status == 'Order Placed') &&
+            isValidSellerOrder(request.resource.data)
+          ));
+        allow update: if isOwner(sellerId);
+        allow delete: if isOwner(sellerId);
+      }
+
+      // Global order notifications for sellers
+      // Customers can create their own order notification; only the store owner can modify fulfillment/status
+      match /global_orders/{orderId} {
+        allow read: if isSignedIn()
+          && (isOwner(sellerId) || resource.data.customerUid == request.auth.uid || resource.data.customerId == request.auth.uid);
+        allow create: if isSignedIn()
+          && (isOwner(sellerId) || (
+            (request.resource.data.customerUid == request.auth.uid || request.resource.data.customerId == request.auth.uid) &&
+            (!('status' in request.resource.data) || request.resource.data.status == 'Pending Verification' || request.resource.data.status == 'Order Placed') &&
+            isValidSellerOrder(request.resource.data)
+          ));
+        allow update: if isOwner(sellerId);
+        allow delete: if isOwner(sellerId);
+      }
+
+      // Kitchen orders for restaurants (KDS)
+      // Customers can create with order validation targeting this seller; only restaurant owner can update KDS status
+      match /kitchen_orders/{orderId} {
+        allow read: if isSignedIn()
+          && (isOwner(sellerId) || resource.data.customerUid == request.auth.uid || resource.data.customerId == request.auth.uid);
+        allow create: if isSignedIn()
+          && (isOwner(sellerId) || (
+            (request.resource.data.customerUid == request.auth.uid || request.resource.data.customerId == request.auth.uid) &&
+            (request.resource.data.masterUid == sellerId || request.resource.data.sellerId == sellerId) &&
+            (!('status' in request.resource.data) || request.resource.data.status == 'pending' || request.resource.data.status == 'Pending') &&
+            isValidKitchenOrder(request.resource.data)
+          ));
+        allow update: if isOwner(sellerId);
+        allow delete: if isOwner(sellerId);
+      }
+
+      // Seller local product inventory (Public Read for Guest Mode Browsing)
+      match /inventory/{itemId} {
+        allow read: if true;
+        allow write: if isOwner(sellerId);
+      }
+
+      // Seller global product inventory (Public Read for Guest Mode Browsing)
+      match /global_inventory/{itemId} {
+        allow read: if true;
+        allow write: if isOwner(sellerId);
+      }
+
+      // Restaurant food menu items (Public Read for Guest Mode Browsing)
+      match /restaurant_menu/{itemId} {
+        allow read: if true;
+        allow write: if isOwner(sellerId);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // 4. Root Kitchen Orders Collection (KDS)
+    // ---------------------------------------------------------------
+    match /kitchen_orders/{orderId} {
+      // Accessible only by the actual restaurant merchant or the customer who placed the order
+      allow read: if isSignedIn()
+        && (resource.data.masterUid == request.auth.uid || resource.data.sellerId == request.auth.uid ||
+            resource.data.customerUid == request.auth.uid || resource.data.customerId == request.auth.uid);
+
+      // Authenticated customers can create their own kitchen ticket targeting an authorized restaurant
+      // Prevents customer from creating tickets for an unrelated restaurant or non-approved seller
+      allow create: if isSignedIn()
+        && (
+          // Created by restaurant owner
+          ((request.resource.data.masterUid == request.auth.uid || request.resource.data.sellerId == request.auth.uid) && isOwner(request.auth.uid))
+          ||
+          // Created by customer targeting a valid registered restaurant seller
+          (
+            (request.resource.data.customerUid == request.auth.uid || request.resource.data.customerId == request.auth.uid) &&
+            (request.resource.data.masterUid == request.resource.data.sellerId) &&
+            isApprovedSeller(request.resource.data.sellerId) &&
+            (!('status' in request.resource.data) || request.resource.data.status == 'pending' || request.resource.data.status == 'Pending') &&
+            isValidKitchenOrder(request.resource.data)
+          )
+        );
+
+      // Only the restaurant merchant can update kitchen preparation/ready status
+      allow update: if isSignedIn()
+        && (resource.data.masterUid == request.auth.uid || resource.data.sellerId == request.auth.uid);
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // 5. Root Delivery Orders Collection (Delivery Fleet)
+    // ---------------------------------------------------------------
+    match /delivery_orders/{orderId} {
+      // Accessible only by the customer, store owner, or assigned delivery partner
+      allow read: if isSignedIn()
+        && (resource.data.customerId == request.auth.uid || resource.data.customerUid == request.auth.uid ||
+            resource.data.sellerId == request.auth.uid || resource.data.shopId == request.auth.uid ||
+            resource.data.deliveryBoyId == request.auth.uid || resource.data.driverId == request.auth.uid ||
+            resource.data.deliveryPartnerId == request.auth.uid);
+
+      // Created only through authorized merchant or authenticated customer flow targeting an approved seller
+      allow create: if isSignedIn()
+        && (
+          // Merchant creation
+          ((request.resource.data.sellerId == request.auth.uid || request.resource.data.shopId == request.auth.uid) && isApprovedSeller(request.auth.uid))
+          ||
+          // Customer order placement
+          (
+            (request.resource.data.customerId == request.auth.uid || request.resource.data.customerUid == request.auth.uid) &&
+            (
+              ('sellerId' in request.resource.data && isApprovedSeller(request.resource.data.sellerId)) ||
+              ('shopId' in request.resource.data && isApprovedSeller(request.resource.data.shopId))
+            ) &&
+            // Customers cannot assign a delivery driver on create
+            (!('deliveryBoyId' in request.resource.data) || request.resource.data.deliveryBoyId == null || request.resource.data.deliveryBoyId == '') &&
+            (!('driverId' in request.resource.data) || request.resource.data.driverId == null || request.resource.data.driverId == '') &&
+            (!('deliveryPartnerId' in request.resource.data) || request.resource.data.deliveryPartnerId == null || request.resource.data.deliveryPartnerId == '') &&
+            // Initial delivery status must be unassigned or pending
+            (!('deliveryStatus' in request.resource.data) || request.resource.data.deliveryStatus == 'pending' || request.resource.data.deliveryStatus == 'unassigned')
+          )
+        );
+
+      // Updates restricted strictly to assigned delivery personnel or store merchant; customers cannot update
+      allow update: if isSignedIn()
+        && (
+          // Merchant can update status and assign driver
+          (resource.data.sellerId == request.auth.uid || resource.data.shopId == request.auth.uid)
+          ||
+          // Assigned driver can update delivery status and location, but cannot change order ownership or total
+          (
+            (resource.data.deliveryBoyId == request.auth.uid || resource.data.driverId == request.auth.uid || resource.data.deliveryPartnerId == request.auth.uid) &&
+            (!('customerId' in resource.data) || request.resource.data.customerId == resource.data.customerId) &&
+            (!('customerUid' in resource.data) || request.resource.data.customerUid == resource.data.customerUid) &&
+            (!('sellerId' in resource.data) || request.resource.data.sellerId == resource.data.sellerId) &&
+            (!('orderId' in resource.data) || request.resource.data.orderId == resource.data.orderId) &&
+            (!('totalAmount' in resource.data) || request.resource.data.totalAmount == resource.data.totalAmount)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // 6. Public Catalog, Banners & Geographic Metadata (Guest Accessible)
+    // ---------------------------------------------------------------
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow write: if false;
+
+      match /subcategories/{subcategoryId} {
+        allow read: if true;
+        allow write: if false;
+      }
+    }
+
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /banners/{bannerId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /location_master/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /states/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // 7. Default Deny Catch-All
+    // ---------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

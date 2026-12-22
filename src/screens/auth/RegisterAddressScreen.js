@@ -9,13 +9,12 @@ import {
   StatusBar,
   Alert,
   BackHandler,
-  KeyboardAvoidingView,
-  Platform,
+  Keyboard,
   ActivityIndicator,
-  ScrollView,
-    PermissionsAndroid,
-      TextInput,
+  PermissionsAndroid,
+  TextInput,
 } from 'react-native';
+import { KeyboardAwareScrollView } from '../../components/ui';
 
 import { Dropdown } from 'react-native-element-dropdown';
 import Geolocation from 'react-native-geolocation-service';
@@ -46,7 +45,7 @@ const validCoords = (lat, lon) => {
 export default function RegisterAddressScreen({ route }) {
   const db = getFirestore();
   const navigation = useNavigation();
-  const { phone } = route.params || {};
+  const { phone, pendingAction, returnRoute, returnParams } = route.params || {};
 
   const [mode, setMode] = useState(null); // gps | manual
 
@@ -533,18 +532,21 @@ const chooseManual = () => {
       }
 
     navigation.navigate('RegisterDetails', {
-  phone,
-  country: countryId,
-  state,
-  district,
-  city,
-  area,
-  address: '',
-  pincode: '',
-  lat: null,
-  lon: null,
-  locationSource: 'manual',
-});
+      phone,
+      country: countryId,
+      state,
+      district,
+      city,
+      area,
+      address: '',
+      pincode: '',
+      lat: Number(lat),
+      lon: Number(lon),
+      locationSource: 'gps',
+      pendingAction,
+      returnRoute,
+      returnParams,
+    });
       return;
     }
 
@@ -568,6 +570,9 @@ const chooseManual = () => {
       lat: null,
       lon: null,
       locationSource: 'manual',
+      pendingAction,
+      returnRoute,
+      returnParams,
     });
   };
 
@@ -612,16 +617,11 @@ const chooseManual = () => {
         showSkip={false}
       />
 
-      <KeyboardAvoidingView
+      <KeyboardAwareScrollView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          style={styles.flex}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
           <View style={styles.hero}>
             <View style={styles.heroIcon}>
               <Text style={styles.heroIconText}>⌖</Text>
@@ -842,6 +842,8 @@ loadDistricts(countryId, value);
       : 'Select City first'
   }
   placeholderTextColor="#94a3b8"
+  returnKeyType="done"
+  onSubmitEditing={() => Keyboard.dismiss()}
   editable={!!city}
 />
               <View style={styles.infoRow}>
@@ -869,8 +871,7 @@ loadDistricts(countryId, value);
             <Text style={styles.nextText}>Next</Text>
             <Text style={styles.nextArrow}>→</Text>
           </TouchableOpacity>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }
